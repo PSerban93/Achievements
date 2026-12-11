@@ -6,6 +6,7 @@
   "desktopName": "com.achievements.app.desktop",
   "main": "main.js",
   "scripts": {
+    "postinstall": "node build/prepare-windows-process-tree.js",
     "prestart": "node build/prepare-development-start.js",
     "start": "electron .",
     "prepare:recorder:linux": "node build/prepare-linux-recorder.js",
@@ -30,7 +31,7 @@
     "verify:san-runtime": "node build/verify-san-runtime.js",
     "build:x360-lzx": "node build/build-x360-lzx.js",
     "verify:x360-lzx": "node build/verify-x360-lzx.js",
-    "prepare:process-tree": "npm run verify:process-tree",
+    "prepare:process-tree": "node build/prepare-windows-process-tree.js && npm run verify:process-tree",
     "prepare:native:windows": "npm run prepare:replay-media && npm run build:recorder && npm run copy:recorder && npm run verify:recorder && npm run build:hdr-screenshot && npm run copy:hdr-screenshot && npm run verify:hdr-screenshot",
     "prepare:recorder:windows": "npm run prepare:native:windows",
     "prepare:recorder": "node build/prepare-recorder.js",

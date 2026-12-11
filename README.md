@@ -1417,7 +1417,7 @@ Achievements.exe --appid=239140 --platform=steam
 - **A game is missing:** check its [platform setup guide](#supported-platforms), then use **Folders → Rescan** when the required files are available.
 - **Animated notifications are not visible:** try Borderless Windowed mode and check the compatibility notes below.
 - **Need diagnostic information:** open **Settings → Logs**; review local paths and account identifiers before sharing logs.
-- **Installer asks to close Achievements repeatedly:** exit through the tray menu, then retry. New installers include a correction for the all-users process-close fallback. See [installer behavior and maintenance notes](docs/build/installer-close.md).
+- **Installer asks to close Achievements repeatedly:** exit through the tray menu, then retry. New installers include a correction for the all-users process-close fallback.
 - **“Overlay opened” appears but no overlay is visible:** the message records a show request, not proof of visibility above the game. Note whether the overlay appears on the desktop after Alt+Tab, the game's display mode, selected monitor and application version. Collect `overlay.log`, `windows.log` and `app.log` from that session. Without those details, a focus, stacking, placement or renderer failure cannot be distinguished. The reported Windows case remains unconfirmed; no Windows overlay behavior has been changed for it.
 
 <a id="game-compatibility"></a>
@@ -1506,6 +1506,8 @@ npm ci --include=dev --include=optional
 
 Use the branch or tag containing the version you want to build. If a command such as `dist:linux` is missing, check the selected repository/version and its `package.json`. Install dependencies on each operating system instead of copying `node_modules` between machines. Reinstall them with the same `npm ci` command after changing Node.js versions. Including development and optional dependencies keeps the build tools and platform-specific modules available.
 
+On Windows, `npm ci` (with or without the explicit include flags) also prepares the required process-monitoring module. If npm drops `@vscode/windows-process-tree` after a failed optional source build, the post-install step restores the exact integrity-checked package from the lockfile and verifies its included native binary. Other dependency install scripts remain enabled. This step does nothing on Linux/macOS. If you deliberately use `--ignore-scripts`, run `npm run prepare:process-tree` before building on Windows; `--omit=dev` still excludes the development tools needed for a build.
+
 ### Run from source
 
 ```sh
@@ -1534,7 +1536,7 @@ Windows builds prepare only Windows native helpers; Linux and Mac helpers are pr
 
 **Windows signing:** `npm run dist` uses the normal signing configuration; `npm run dist:signed` requires signing credentials. `npm run dist:self-signed` uses the certificate already installed in the Windows certificate store and pinned by `windows-signing-policy.json`; it does not create or download that certificate. A fresh clone without those credentials can use `npm run dist:unsigned`. Private keys and certificate files are not part of the repository.
 
-Build scripts under `build/verify-*.js` check required binaries, assets, signatures and package formats. They are part of the build and must remain in the repository. Installation, startup and packaging do not require local regression suites or diagnostic fixtures.
+Build preparation automatically checks the required native components and packaged resources.
 
 ### GitHub Actions and downloads
 
@@ -1546,10 +1548,7 @@ existing local build/signing process; attach its installer and update metadata b
 publishing the draft manually. Published releases are not rebuilt or modified.
 
 Individual **Linux packages** and **macOS packages** workflows remain available for
-manual artifact-only builds. Private repositories do not start release builds on tag
-pushes; manual private runs still use the applicable Actions allowance. Local build
-commands do not publish. See [release preparation](docs/build/releases.md) for the
-complete procedure, required source archives, checksums and optional Apple signing.
+manual artifact-only builds. Local build commands do not publish.
 Default ad-hoc macOS builds are experimental and use manual updates.
 
 GitHub wraps artifact downloads in an outer ZIP. Extract it first, then use the AppImage/tar.gz, DMG/ZIP or inner Decky installation ZIP. Keep package resources together; source folders, build caches and `node_modules` are not distributable applications.

@@ -31,8 +31,9 @@ The build produces `dist/Achievements-<version>-mac-<arch>.dmg` and `.zip`.
 Distribute those files, not `node_modules` or build caches. By default the app is
 ad-hoc signed, without notarization, and uses manual updates. This is an
 experimental distribution and can trigger Gatekeeper. Developer ID signing and
-notarization require separate Apple credentials; see the
-[release signing configuration](releases.md#macos-signing-and-updates).
+notarization require separate Apple credentials. Set
+`ACHIEVEMENTS_MACOS_SIGNING=developer-id` to enable them for a local build;
+see the [signing policy](../../build/macos-signing-policy.js) for supported credentials.
 Native resource architectures and hashes are checked
 during packaging. No sandbox-disabling launch arguments are added.
 

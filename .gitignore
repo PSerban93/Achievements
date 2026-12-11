@@ -13,10 +13,8 @@ logs/
 !/docs/build/
 /docs/build/*
 !/docs/build/replay-media.md
-!/docs/build/installer-close.md
 !/docs/build/linux-recording.md
 !/docs/build/macos.md
-!/docs/build/releases.md
 /docs/internal/
 /native/**/target/
 /utils/vendor/replay-media/
