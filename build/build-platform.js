@@ -46,6 +46,9 @@ function platformConfig(platform, packaged = true) {
 async function main() {
   const platform = process.argv[2];
   if (!["linux", "darwin"].includes(platform) || platform !== process.platform) throw new Error("Build on the target OS: linux or darwin.");
+  if (platform === "darwin") {
+    require("./macos-signing-policy").prepareMacosSigningEnvironment(process.env, !process.argv.includes("--dir"));
+  }
   const { build, Platform, Arch } = require("electron-builder");
   const dir = process.argv.includes("--dir");
   const archArg = process.argv.find(value => value.startsWith("--arch="))?.slice(7) || process.arch;
@@ -58,10 +61,26 @@ async function main() {
     await require("./verify-schema-parse-linux").verify();
     await require("./prepare-linux-recorder").prepare();
   }
-  await build({ projectDir: path.resolve(__dirname, ".."), publish: "never",
+  const artifacts = await build({ projectDir: path.resolve(__dirname, ".."), publish: "never",
     targets: (platform === "linux" ? Platform.LINUX : Platform.MAC).createTarget(dir ? ["dir"] : platform === "linux" ? ["AppImage", "tar.gz"] : ["dmg", "zip"], archArg === "arm64" ? Arch.arm64 : Arch.x64),
     config: platformConfig(platform, !dir),
   });
+  if (platform === "darwin" && !dir) {
+    const fs = require("fs"), pkg = require("../package.json");
+    const output = path.resolve(__dirname, "..", pkg.build.directories?.output || "dist");
+    for (const ext of ["dmg", "zip"]) {
+      const file = path.join(output, `${pkg.build.productName}-${pkg.version}-mac-${archArg}.${ext}`);
+      const stat = fs.statSync(file, { throwIfNoEntry: false });
+      if (!Array.isArray(artifacts) || !artifacts.some(artifact => path.resolve(artifact) === file) || !stat?.isFile() || stat.size <= 1024) {
+        throw new Error(`macOS build finished without creating a valid ${ext.toUpperCase()} package: ${file}`);
+      }
+    }
+  }
 }
-if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = error.exitCode || 1; });
+if (require.main === module) main().catch(error => {
+  console.error(error.message);
+  process.exitCode = error.exitCode || 1;
+  // Builder cleanup hooks must not replace a failed package build's exit code.
+  if (process.argv[2] === "darwin") process.on("exit", () => { process.exitCode = error.exitCode || 1; });
+});
 module.exports = { platformConfig, main };

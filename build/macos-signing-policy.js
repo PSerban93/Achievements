@@ -15,4 +15,28 @@ function macosSigningPolicy(env = process.env, packaged = true) {
   return { mode, signed: true, updates: true, config: { forceCodeSigning: true,
     mac: { hardenedRuntime: true, notarize: packaged } } };
 }
-module.exports = { macosSigningPolicy };
+
+function prepareMacosSigningEnvironment(env = process.env, packaged = true) {
+  // Missing GitHub secrets become empty environment variables. Builder treats
+  // CSC_LINK="" as a certificate path resolving to the working directory.
+  const credentials = ["CSC_LINK", "CSC_NAME", "CSC_KEY_PASSWORD", "CSC_INSTALLER_LINK", "CSC_INSTALLER_KEY_PASSWORD",
+    "APPLE_ID", "APPLE_APP_SPECIFIC_PASSWORD", "APPLE_TEAM_ID", "APPLE_API_KEY", "APPLE_API_KEY_ID", "APPLE_API_ISSUER",
+    "APPLE_KEYCHAIN", "APPLE_KEYCHAIN_PROFILE"];
+  const normalized = { ...env };
+  for (const key of credentials) {
+    if (!key.includes("PASSWORD") && typeof normalized[key] === "string" && !normalized[key].trim()) delete normalized[key];
+  }
+  const policy = macosSigningPolicy(normalized, packaged);
+  if (policy.mode === "adhoc") {
+    for (const key of credentials) delete normalized[key];
+    normalized.CSC_IDENTITY_AUTO_DISCOVERY = "false";
+  }
+  // Validate before applying changes; an invalid Developer ID setup must fail.
+  for (const key of credentials) {
+    if (normalized[key] === undefined) delete env[key];
+    else env[key] = normalized[key];
+  }
+  if (policy.mode === "adhoc") env.CSC_IDENTITY_AUTO_DISCOVERY = "false";
+  return policy;
+}
+module.exports = { macosSigningPolicy, prepareMacosSigningEnvironment };
