@@ -27,7 +27,10 @@ function platformConfig(platform, packaged = true) {
     { from: "utils/vendor/linux-recorder", to: "linux-recorder" }] };
   if (platform === "darwin") {
     const signing = require("./macos-signing-policy").macosSigningPolicy(process.env, packaged);
-    return { ...common, ...signing.config, mac: {
+    // Rebuild runs before file exclusions and would compile Windows-only
+    // integrations such as node-pty. Koffi uses its Node-API prebuild from
+    // npm ci; beforePack verifies that it can load on this Mac.
+    return { ...common, ...signing.config, npmRebuild: false, mac: {
     ...signing.config.mac,
     files, target: packaged ? ["dmg", "zip"] : ["dir"], icon: "assets/icon.png", category: "public.app-category.games",
     minimumSystemVersion: "13.0",

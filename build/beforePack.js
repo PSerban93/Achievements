@@ -35,7 +35,16 @@ function excludeFromRootFiles(originalFiles) {
 
 module.exports = async (context) => {
   require("./worker-runtime").prepare(context);
-  if (context.electronPlatformName === "darwin") require("./prepare-macos").verify();
+  if (context.electronPlatformName === "darwin") {
+    require("./prepare-macos").verify();
+    try {
+      const projectRequire = require("module").createRequire(require("path").join(context.packager.projectDir, "package.json"));
+      const koffi = projectRequire("koffi");
+      if (typeof koffi.load !== "function") throw new Error("Invalid Koffi API");
+    } catch (cause) {
+      throw new Error("macOS Koffi runtime could not be loaded. Run npm ci on this Mac with install scripts enabled and the matching Node architecture. " + cause.message, { cause });
+    }
+  }
   if (context.electronPlatformName === "linux") {
     require("./prepare-linux-recorder").verify();
     await require("./verify-schema-parse-linux").verify({ projectDir: context.packager.projectDir });

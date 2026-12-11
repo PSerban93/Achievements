@@ -15,7 +15,10 @@ struct Device {
 struct Choice {std::string encoder,device;Device gpu;};
 inline std::string read(const std::filesystem::path &file) {
   std::ifstream input(file);std::string value;std::getline(input,value);
-  while(!value.empty()&&std::isspace(static_cast<unsigned char>(value.back())))value.pop_back();return value;
+  while (!value.empty() && std::isspace(static_cast<unsigned char>(value.back()))) {
+    value.pop_back();
+  }
+  return value;
 }
 inline std::string pciId(const std::string &value) {
   unsigned domain,bus,device,function;char extra;

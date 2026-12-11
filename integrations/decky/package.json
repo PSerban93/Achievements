@@ -17,7 +17,13 @@
     "@decky/ui": "4.11.0",
     "@types/react": "19.1.1",
     "@types/react-dom": "19.1.1",
-    "rollup": "4.53.3",
+    "rollup": "4.70.2",
     "typescript": "5.9.3"
+  },
+  "overrides": {
+    "@decky/rollup": {
+      "@rollup/plugin-commonjs": "29.1.1",
+      "rollup-plugin-delete": "3.0.2"
+    }
   }
 }

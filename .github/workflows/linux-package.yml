@@ -27,7 +27,7 @@ jobs:
         run: node build/release-preflight.js
       - name: Install Linux build tools
         run: sudo apt-get update && sudo apt-get install -y podman
-      - uses: actions/cache@v4
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             dist/.cache/linux-recorder
@@ -38,7 +38,7 @@ jobs:
         env:
           ACHIEVEMENTS_LINUX_RECORDER_BUILD: container
         run: node build/prepare-linux-recorder.js
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: always() && (hashFiles('dist/.cache/linux-recorder/media/.sources') != '' || hashFiles('dist/.cache/linux-recorder-container/media/.sources') != '')
         with:
           path: |
