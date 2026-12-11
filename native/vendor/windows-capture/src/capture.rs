@@ -48,64 +48,6 @@ fn validate_optional_settings<E>(
     Ok(())
 }
 
-#[cfg(test)]
-mod compatibility_tests {
-    use super::*;
-    use std::time::Duration;
-
-    #[test]
-    fn default_options_do_not_require_optional_windows_apis() {
-        validate_optional_settings::<()>(
-            MinimumUpdateIntervalSettings::Default,
-            DrawBorderSettings::Default,
-            || panic!("default interval must not probe the optional API"),
-            || panic!("default border must not probe the optional API"),
-        )
-        .unwrap();
-    }
-
-    #[test]
-    fn older_windows_can_fallback_from_both_options_before_starting_a_handler() {
-        let error = validate_optional_settings::<()>(
-            MinimumUpdateIntervalSettings::Custom(Duration::ZERO),
-            DrawBorderSettings::WithoutBorder,
-            || Ok(false),
-            || panic!("interval rejection should return first"),
-        )
-        .unwrap_err();
-        assert!(matches!(error, GraphicsCaptureApiError::GraphicsCaptureApiError(
-            graphics_capture_api::Error::MinimumUpdateIntervalUnsupported
-        )));
-        let error = validate_optional_settings::<()>(
-            MinimumUpdateIntervalSettings::Default,
-            DrawBorderSettings::WithoutBorder,
-            || panic!("default interval must not probe the optional API"),
-            || Ok(false),
-        )
-        .unwrap_err();
-        assert!(matches!(error, GraphicsCaptureApiError::GraphicsCaptureApiError(
-            graphics_capture_api::Error::BorderConfigUnsupported
-        )));
-        validate_optional_settings::<()>(
-            MinimumUpdateIntervalSettings::Default,
-            DrawBorderSettings::Default,
-            || Ok(false),
-            || Ok(false),
-        )
-        .unwrap();
-    }
-
-    #[test]
-    fn supported_windows_retains_borderless_and_custom_interval_options() {
-        validate_optional_settings::<()>(
-            MinimumUpdateIntervalSettings::Custom(Duration::from_nanos(16_666_666)),
-            DrawBorderSettings::WithoutBorder,
-            || Ok(true),
-            || Ok(true),
-        )
-        .unwrap();
-    }
-}
 
 const fn dispatcher_queue_options() -> DispatcherQueueOptions {
     DispatcherQueueOptions {

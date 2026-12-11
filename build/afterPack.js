@@ -8,6 +8,16 @@ module.exports = async (context) => {
     throw new Error("afterPack: appOutDir is missing");
   }
   const projectDir = context.packager?.projectDir || context.projectDir || process.cwd();
+  const notificationLifecycle = path.join(context.packager.getResourcesDir(appOutDir), "app.asar.unpacked", "utils", "notification-lifecycle.js");
+  if (!fs.existsSync(notificationLifecycle) || !fs.statSync(notificationLifecycle).size) {
+    throw new Error("Packaged animated notification lifecycle is missing");
+  }
+  const workerRuntime = require("./worker-runtime").verify({
+    projectDir,
+    resourcesDir: context.packager.getResourcesDir(appOutDir),
+    platform: context.electronPlatformName,
+  });
+  console.log(`Packaged worker runtime verified (${workerRuntime.workers} workers, ${workerRuntime.packages} packages).`);
   require("./verify-bundled-notification-assets").verifyBundledNotificationAssets({
     projectDir,
     resourcesDir: context.packager.getResourcesDir(appOutDir),
@@ -16,6 +26,11 @@ module.exports = async (context) => {
     projectDir,
     resourcesDir: context.packager.getResourcesDir(appOutDir),
   });
+  if (context.electronPlatformName === "linux") {
+    await require("./verify-schema-parse-linux").verify({ projectDir,
+      directory: path.join(context.packager.getResourcesDir(appOutDir), "tools") });
+    require("./prepare-linux-recorder").verify(path.join(context.packager.getResourcesDir(appOutDir), "linux-recorder"));
+  }
   if (context.electronPlatformName !== "win32") return;
   await require("./verify-replay-media").verify(path.join(appOutDir, "resources", "app.asar.unpacked", "utils", "vendor", "replay-media"));
 
@@ -25,6 +40,8 @@ module.exports = async (context) => {
     ["Exophase catalog lookup", "exophase-catalog.js"],
     ["SteamDB images", "steamdb-image-url.js"],
     ["Screenshot capture", "screenshot-capture-worker.js"],
+    ["Capture thumbnail cache", "capture-thumbnails.js"],
+    ["Capture thumbnail host", "capture-thumbnail-host.js"],
     ["Native screenshot capture", "native/achievements-hdr-screenshot.exe"],
     ["XLiveLessNess", "xlivelessness-worker.js"],
     ["Xbox recompilation metadata", "x360-recomp-xex-worker.js"],

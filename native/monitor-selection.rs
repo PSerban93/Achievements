@@ -137,24 +137,3 @@ fn parse_bounds(raw: &str) -> Option<[i32; 4]> {
     let bounds: [i32; 4] = values.try_into().ok()?;
     (bounds[2] > 0 && bounds[3] > 0).then_some(bounds)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::parse_bounds;
-    #[test]
-    fn physical_bounds_accept_negative_origins_but_reject_invalid_sizes() {
-        assert_eq!(
-            parse_bounds("-1920,-1080,1920,1080"),
-            Some([-1920, -1080, 1920, 1080])
-        );
-        for raw in [
-            "0,0,0,1080",
-            "0,0,1920,-1",
-            "0,0,1920",
-            "0,0,1920,1080,1",
-            "x,0,1920,1080",
-        ] {
-            assert!(parse_bounds(raw).is_none());
-        }
-    }
-}

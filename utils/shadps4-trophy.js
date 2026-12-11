@@ -85,6 +85,7 @@ function parsePs4TrophySetDir(trophyDir) {
   const appid = path.basename(path.dirname(path.dirname(trophyDir))); // CUSA*
 
   const trophies = new Map(); // id -> trophy obj
+  const documents = [];
 
   // Helper to ensure entry exists
   const ensureEntry = (id) => {
@@ -104,7 +105,9 @@ function parsePs4TrophySetDir(trophyDir) {
   // Process language files
   for (const file of xmlFiles) {
     const langKey = mapLangFromFilename(file) || "english";
-    const $ = parseXmlFile(path.join(xmlDir, file));
+    const text = fs.readFileSync(path.join(xmlDir, file), "utf8");
+    documents.push({ name: file, text });
+    const $ = cheerio.load(text, { xmlMode: true, decodeEntities: false });
     $("trophy").each((_, el) => {
       const id = $(el).attr("id");
       if (id === undefined) return;
@@ -139,7 +142,10 @@ function parsePs4TrophySetDir(trophyDir) {
     appid,
     npcommid,
     title: titleName,
-    trophies: Array.from(trophies.values()).sort((a, b) => Number(a.id) - Number(b.id)),
+    trophies: require("./psn-achievement-groups").attachPs4Groups(
+      Array.from(trophies.values()).sort((a, b) => Number(a.id) - Number(b.id)),
+      documents.sort((a, b) => Number(b.name.toLowerCase() === baseFile.toLowerCase()) - Number(a.name.toLowerCase() === baseFile.toLowerCase())),
+      mapLangFromFilename),
     xmlDir,
     iconsDir,
     trophyDir,
@@ -160,6 +166,9 @@ function buildSchemaFromPs4(parsed) {
       icon: iconPath,
       icon_gray: iconPath,
       imageId: Number(t.imageId ?? t.id),
+      psn_groups_version: t.psn_groups_version,
+      psn_group_id: t.psn_group_id,
+      psn_group_titles: t.psn_group_titles,
     };
   });
 }

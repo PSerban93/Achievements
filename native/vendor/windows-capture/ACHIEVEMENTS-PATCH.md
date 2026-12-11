@@ -33,5 +33,5 @@ calls it even when its video queue is full. Normal finalization still flushes
 the streams and joins the transcoder worker.
 
 When updating `windows-capture`, replace this vendor snapshot with the desired
-upstream release, reapply the documented methods, and run the native recorder
-test and live capture suite.
+upstream release and reapply the documented methods. Verify the application's
+capture and encoding paths against the updated API before packaging.

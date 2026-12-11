@@ -1,4 +1,5 @@
 const crypto = require("crypto");
+const { groupPlatform } = require("./config-platform-groups");
 const path = require("path");
 const {
   readJsonWithBackupSync,
@@ -74,7 +75,7 @@ function buildGameReferenceKey(value) {
   const game = normalizeGameReference(value);
   if (!game) return "";
   return [
-    game.platform,
+    groupPlatform(game.platform),
     game.appid.toLowerCase(),
     game.configName.toLocaleLowerCase("en-US"),
   ].join("::");

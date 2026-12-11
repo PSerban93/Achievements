@@ -14,6 +14,10 @@ const progressSources = require("./ps4-recomp-progress");
 const collections = require("./ps4-recomp-collections");
 const executables = require("./ps4-recomp-executables");
 const compiledLaunchers = require("./ps4-recomp-compiled-launcher");
+const evac = require("./ps4-recomp-evac");
+const evacProgress = require("./ps4-recomp-evac-progress");
+const evacContract = require("./evac-installation");
+const lantern = require("./ps4-recomp-lantern");
 const { samePath, inside } = require("./pc-ports");
 const { getProcessExecutableNames } = require("./process-name-utils");
 const runtimeListeners = new Set();
@@ -41,6 +45,7 @@ function scriptPathDefault(script, key, bases) {
   return result;
 }
 function environment(port, root, cfg = settings(port)) {
+  if (port.port === "lantern") return port.lanternEnvironment;
   const env = { ...process.env, ...port.runtimeOverrides };
   const extra = {};
   for (const match of String(cfg.extra_env || "").matchAll(/(?:^|\s)([A-Za-z_][\w]*)=(?:"([^"]*)"|'([^']*)'|([^\s]+))/g)) {
@@ -107,13 +112,18 @@ function identityFiles(port) {
   return [...new Set(files)];
 }
 function installation(root, options = {}) {
-  return installations.resolve(root, { identity: gameIdentity, hints: options.configs || [], packageOwner: options.packageOwner });
+  const collection = evac.installation(root, options);
+  if (collection) return collection;
+  if (lantern.isPackage(root)) return lantern.resolve(root, { ...options, identity: gameIdentity });
+  return installations.resolve(root, { ...options, identity: gameIdentity, hints: options.configs || [], packageOwner: options.packageOwner });
 }
 async function prepareInstallation(root, options = {}) {
   if (options.isBlocked?.(root)) return;
+  if (evac.installation(root, options)) return;
+  if (lantern.isPackage(root)) return;
   if (!compiledLaunchers.candidates(root).length) return;
   // The established source/collection readers do not need archive analysis.
-  if (installations.runners(root).length || installations.launcherSources(root).length) return;
+  if (installations.launcherSources(root).length || installations.runners(root).some(entry => collections.identify(entry.source))) return;
   compiledLaunchers.restore(root, options.configs || []);
   return compiledLaunchers.prepare(root, options);
 }
@@ -133,6 +143,10 @@ function runtimeProcessName(root, env, port) {
   return literal[1] + (literal[2] && process.platform === "win32" ? ".exe" : "");
 }
 function discoveryRootForFile(file, options = {}) {
+  const lanternRoot = lantern.discoveryRoot(file, options);
+  if (lanternRoot) return lanternRoot;
+  const evacRoot = evac.discoveryRootForFile(file, options);
+  if (evacRoot) return evacRoot;
   const name = path.basename(file).toLowerCase(), parent = path.dirname(file);
   const directory = path.basename(parent).toLowerCase();
   const nestedSettings = ["settings.json", "launcher.json", "launcher.ini", "run.py", "run.sh"].includes(name);
@@ -148,6 +162,19 @@ function discoveryRootForFile(file, options = {}) {
       if (!installation(owner) && installation(parent)) return parent;
     } catch {} // Settings being rewritten remain associated with their owner.
     return owner;
+  }
+  if (/\.(?:json|ini)$/i.test(name)) {
+    const owners = [parent, ...(["data", "user", "launcher"].includes(directory) ? [path.dirname(parent)] : [])];
+    for (const owner of owners) {
+      if (options.watchRoot && !inside(options.watchRoot, owner)) continue;
+      // Resolve declarations independently of the JSON contents, including
+      // temporarily empty/malformed settings during a launcher's atomic save.
+      try {
+        if (compiledLaunchers.resolveContract(owner)?.settings.some(candidate => samePath(candidate, file))) return owner;
+      } catch {}
+      if (installations.runners(owner).length && installations.launcherSources(owner).some(entry =>
+          Object.values(installations.literalPaths(entry.source, owner)).some(candidate => samePath(candidate, file)))) return owner;
+    }
   }
   if (name === "run.py" || name === "run.sh" || ["settings.json", "launcher.ini"].includes(name) &&
       (regularFile(path.join(parent, "run.py")) || regularFile(path.join(parent, "run.sh"))) ||
@@ -170,7 +197,7 @@ function discoveryRootForFile(file, options = {}) {
 function trophyDiscoveryDirectory(root, options = {}) {
   try {
     const port = installation(root, options);
-    return port && port.port !== "container" && !collections.collection(port.port) ? path.join(environment(port, root).userRoot, "trophies") : "";
+    return port && !["container", "evac"].includes(port.port) && !collections.collection(port.port) ? path.join(environment(port, root).userRoot, "trophies") : "";
   } catch { return ""; } // A settings file being rewritten must not abort Folders monitoring.
 }
 function nativeGameRoot(root, isBlocked = () => false) {
@@ -218,12 +245,19 @@ function exportedTrophySource(userRoot, titleId, isBlocked = () => false) {
 function detectGames(root, options = {}) {
   const port = installation(root, options);
   if (!port) return [];
+  if (port.port === "evac") return evac.detectGames(root, { ...options, identity: gameIdentity });
+  if (port.port === "launcher-collection") {
+    const games = port.contexts.flatMap(launcherContext => detectGames(root, { ...options, launcherContext }));
+    if (new Set(games.map(game => game.appid)).size !== games.length) throw new Error("Multiple declared PS4 sources for one trophy set");
+    return games;
+  }
   if (port.port === "container") return port.children.flatMap((child) => {
     if (options.isBlocked?.(child)) return [];
     try { return detectGames(child, { ...options, packageOwner: root }); }
     catch (error) { options.onError?.({ root: child, error: error.message }); return []; }
   });
   const cfg = settings(port), resolved = environment(port, root, cfg);
+  if (port.port === "lantern" && !resolved.gameRoot) return [];
   if (options.isBlocked?.(resolved.userRoot) || resolved.gameRoot && options.isBlocked?.(resolved.gameRoot)) return [];
   const executable = port.launcher && fs.readdirSync(root).find((name) => name.toLowerCase() === port.launcher.toLowerCase() && regularFile(path.join(root, name))) || "";
   const processName = runtimeProcessName(root, resolved.env, port);
@@ -238,7 +272,7 @@ function detectGames(root, options = {}) {
   if (gameRoot && options.isBlocked?.(gameRoot)) return [];
   const identity = gameIdentity(gameRoot), set = gameRoot ? trophies.nativeSet(gameRoot, root) : null;
   // A native NP identity alone cannot prove which CUSA export belongs to it.
-  const exported = set && !identity.ps4_recomp_title_id ? null :
+  const exported = port.port === "lantern" || set && !identity.ps4_recomp_title_id ? null :
     exportedTrophySource(resolved.userRoot, identity.ps4_recomp_title_id, options.isBlocked);
   const tsv = exported && trophies.tsvMetadata(exported.metadataFile);
   if (!gameRoot && !tsv) return [];
@@ -263,6 +297,8 @@ async function discoverGames(root, options = {}) {
       await prepareInstallation(directory, options);
       const detected = detectGames(directory, { ...options, onError: (error) => { errors.push(error); options.onError?.(error); } });
       if (detected.length) { games.push(...detected); continue; }
+      if (lantern.isPackage(directory)) continue; // Own the engine subtree even while setup/saves are pending or blocked.
+      if (evac.installation(directory, options)) continue; // The catalogue owns its children, including the other backends.
       if (depth < 3) for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
         if (entry.isDirectory() && !entry.isSymbolicLink() && !/^(?:bin|_internal|node_modules|\.git|user|sce_sys|out)$/i.test(entry.name)) queue.push({ directory: path.join(directory, entry.name), depth: depth + 1 });
       }
@@ -289,7 +325,10 @@ function progressPath(config) {
 }
 function cacheOptions(config) { return { ps4RecompSource: config.ps4_recomp_user_id ? path.join(source(config), `.profile-${config.ps4_recomp_user_id}`) : source(config) }; }
 function hash(value) { return crypto.createHash("sha256").update(path.resolve(value).toLowerCase()).digest("hex").slice(0, 16); }
-function cacheScope(config, options = {}) { return hash(options.ps4RecompSource || cacheOptions(config).ps4RecompSource); }
+function cacheScope(config, options = {}) {
+  const source = options.ps4RecompSource || cacheOptions(config).ps4RecompSource;
+  return config.ps4_recomp_port === "evac" ? evacContract.scopeHash(source) : hash(source);
+}
 function validSchema(config) {
   const schema = json(path.join(config.config_path || "", "achievements.json"));
   return Array.isArray(schema) && schema.length > 0 && schema.every((entry) => /^\d+$/.test(entry.name) && entry.trophyType && fs.existsSync(path.join(config.config_path, entry.icon)));
@@ -305,7 +344,9 @@ function launchArguments(value, port) {
   return typeof value === "string" ? value : "--play";
 }
 function reuseGameIdentity(game, configs) {
-  const candidates = configs.filter((config) => config?.platform === "ps4recomp" && samePath(config.ps4_recomp_install_root, game.installRoot));
+  const sameInstall = game.port === "evac" ? evacContract.samePath : samePath;
+  const candidates = configs.filter((config) => config?.platform === "ps4recomp" && sameInstall(config.ps4_recomp_install_root, game.installRoot) &&
+    (game.port !== "evac" || config.ps4_recomp_evac_game_id === game.evacId || !config.ps4_recomp_evac_game_id && samePath(config.ps4_recomp_game_root, game.gameRoot)));
   let existing = candidates.find((config) => config.appid === game.appid);
   if (!existing && !collections.collection(game.port)) {
     const matches = candidates.filter((config) => {
@@ -321,6 +362,10 @@ function reuseGameIdentity(game, configs) {
 }
 function progressConfig(game, previous = {}) {
   return { ps4_recomp_port: game.port, ps4_recomp_install_root: game.installRoot,
+    ...(game.port === "lantern" ? { ps4_recomp_runtime_executable: game.runtimeExecutable } : {}),
+    ...(game.port === "evac" ? { ps4_recomp_evac_game_id: game.evacId, ps4_recomp_evac_profile: game.evacProfile,
+      ps4_recomp_evac_profiles: game.evacProfiles, ps4_recomp_trophy_set: game.trophySet,
+      ps4_recomp_evac_definition_hash: game.evacDefinitionHash || previous.ps4_recomp_evac_definition_hash || "" } : {}),
     ps4_recomp_user_root: game.userRoot, ps4_recomp_log_root: game.logRoot || game.userRoot,
     ps4_recomp_data_root: game.dataRoot || game.installRoot,
     ps4_recomp_log_directories: game.logDirectories || [],
@@ -330,13 +375,14 @@ function progressConfig(game, previous = {}) {
     ...(game.compiledLauncher || previous.ps4_recomp_compiled_launcher ? { ps4_recomp_compiled_launcher: game.compiledLauncher } : {}),
     ps4_recomp_progress_format: game.progressFormat || "logs", ps4_recomp_title_id: game.ps4_recomp_title_id,
     ps4_recomp_npcommid: game.npcommid || previous.ps4_recomp_npcommid || "",
-    ps4_recomp_user_id: game.userId || previous.ps4_recomp_user_id || "" };
+    ps4_recomp_user_id: game.port === "lantern" ? "" : game.userId || previous.ps4_recomp_user_id || "" };
 }
 function sameProgressConfig(config, game) {
   const expected = progressConfig(game, config);
   return Object.entries(expected).every(([key, value]) => isDeepStrictEqual(config[key], value));
 }
 function currentInstallationMatches(config) {
+  if (config.ps4_recomp_port === "evac") return evac.currentMatches(config, gameIdentity);
   // Monitoring an already imported schema does not require decrypting it
   // again, or require that its original TRP/TSV files still exist.
   const root = config.ps4_recomp_install_root, port = installation(root, { configs: [config] });
@@ -359,7 +405,9 @@ async function generateConfig(game, configsDir, options = {}) {
   const configs = fs.readdirSync(configsDir).filter((name) => name.endsWith(".json")).map((file) => ({ file, data: json(path.join(configsDir, file)) }));
   game = reuseGameIdentity(game, configs.map((entry) => entry.data));
   const previousEntry = configs
-    .find(({ data }) => data?.platform === "ps4recomp" && data.appid === game.appid && samePath(data.ps4_recomp_install_root, game.installRoot));
+    .find(({ data }) => data?.platform === "ps4recomp" && data.appid === game.appid &&
+      (game.port === "evac" ? evacContract.samePath : samePath)(data.ps4_recomp_install_root, game.installRoot) &&
+      (game.port !== "evac" || data.ps4_recomp_evac_game_id === game.evacId || !data.ps4_recomp_evac_game_id && samePath(data.ps4_recomp_game_root, game.gameRoot)));
   // New single-game names come from decrypted native metadata. Reuse this read
   // below, and keep collection titles and existing config filenames stable.
   let imported;
@@ -370,13 +418,15 @@ async function generateConfig(game, configsDir, options = {}) {
   const previous = previousEntry?.data || {}, name = previousEntry ? path.basename(previousEntry.file, ".json") : sanitizeConfigName(`${game.title} (PS4 Recomp)`);
   let finalName = name, suffix = 2;
   if (!previousEntry) while (fs.existsSync(path.join(configsDir, `${finalName}.json`))) finalName = `${name} [${suffix++}]`;
-  const schemaDir = previous.config_path || path.join(configsDir, "schema", "ps4recomp", game.appid, hash(game.installRoot));
+  const schemaDir = previous.config_path || path.join(configsDir, "schema", "ps4recomp", game.appid,
+    (game.port === "evac" ? evacContract.scopeHash : hash)(game.installRoot));
   let schemaUpdated = false;
-  if (!validSchema(previous) || options.force) {
+  if (!validSchema(previous) || options.force || game.port === "evac" && !previous.ps4_recomp_evac_definition_hash) {
     options.onProgress?.({ phase: "generatingSchema", percent: 20, appid: game.appid, itemName: game.title });
     const metadata = imported || await trophies.metadata(game);
     const { entries, icons } = metadata;
-    game = { ...game, trophySet: metadata.trophySet ?? game.trophySet, npcommid: metadata.npcommid || game.npcommid || "" };
+    game = { ...game, trophySet: metadata.trophySet ?? game.trophySet, npcommid: metadata.npcommid || game.npcommid || "",
+      ...(metadata.evacDefinitionHash ? { evacDefinitionHash: metadata.evacDefinitionHash } : {}) };
     const old = new Map((json(path.join(schemaDir, "achievements.json"), []) || []).map((entry) => [entry.name, entry]));
     if (options.isCancelled?.()) throw new Error("PS4 Recomp import cancelled");
     fs.mkdirSync(path.join(schemaDir, "img"), { recursive: true });
@@ -422,20 +472,25 @@ async function generateConfig(game, configsDir, options = {}) {
     // No migration/backfill of existing generic configs. Discovery applies on
     // first import; explicit user values and older launch contracts survive.
     ...(!previousEntry && game.runtimeExecutable ? { ps4_recomp_runtime_executable: game.runtimeExecutable } : {}),
+    ...(game.recompLauncherSelector && (!previousEntry || previous.recomp_launcher_selector) ? { recomp_launcher_selector: game.recompLauncherSelector } : {}),
     ...(!previousEntry && game.runtimeExecutables ? { ps4_recomp_runtime_executables: game.runtimeExecutables } : {}),
     executable: previous.executable || (!previousEntry || game.port !== "generic" ? (game.executable ? path.join(game.installRoot, game.executable) : "") : ""),
     arguments: launchArguments(previous.arguments ?? game.defaultArguments ?? (game.hasRunner === false ? "" : undefined), game.port),
     process_name: previousEntry && game.port === "generic" ? previous.process_name || "" : previous.process_name && previous.process_name !== "bb-probe.exe" ? previous.process_name :
       game.processName || previous.process_name || "", language: previous.language || "english" };
   delete config.ps4_recomp_cache_root;
-  if (!previousEntry) await require("./game-executable-finder").autoFindExecutable(config);
+  if (game.port === "evac") evac.applyLaunch(config, previous, game);
+  else if (!previousEntry && !game.recompLauncher && game.port !== "lantern") await require("./game-executable-finder").autoFindExecutable(config);
   options.onProgress?.({ phase: "finalizingConfig", percent: 90, appid: game.appid, itemName: game.title });
   const configUpdated = changedWrite(path.join(configsDir, `${finalName}.json`), config);
+  require("./achievement-groups").notifyGenerated(path.join(configsDir, `${finalName}.json`), { created: !previousEntry, regenerated: schemaUpdated, bootMode: options.bootMode });
   return { ...config, config, schemaDir, created: !previousEntry, schemaUpdated, configUpdated };
 }
 function gameFromText(text, port = "uncharted") { return collections.gameFromText(text, port); }
 function matchesProcess(config, entry) {
   if (!config.ps4_recomp_install_root) return false;
+  if (config.ps4_recomp_port === "evac") return evac.matchesProcess(config, entry);
+  if (config.ps4_recomp_port === "lantern") return lantern.matchesProcess(config, entry);
   const root = path.resolve(config.ps4_recomp_install_root).toLowerCase();
   const cmd = String(entry.cmd || entry.command || "").toLowerCase();
   const user = /(?:^|\s)--user\s+(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(cmd);
@@ -451,6 +506,9 @@ function matchesProcess(config, entry) {
   }
   if (!getProcessExecutableNames(config.process_name).includes(String(entry.name || "").toLowerCase()) || !cmd.includes(root + path.sep) ||
       !user || !samePath(user[1] || user[2] || user[3], source(config))) return false;
+  // Legacy runners may share a runtime name and user directory. When they
+  // declare --app0, it must identify this config's game, not another dump.
+  if (config.ps4_recomp_port === "generic") return executables.matchesPathOptions(cmd, { user: source(config), app0: config.ps4_recomp_game_root });
   return !collections.collection(config.ps4_recomp_port) || gameFromText(cmd, config.ps4_recomp_port) === config.ps4_recomp_game;
 }
 function observeRuntimeProcesses(processes) {
@@ -717,11 +775,14 @@ function binaryCollector(name, config) {
   };
 }
 function logCollector(name, config) {
+  if (evacProgress.journalSource(config, name)) return evacProgress.collector(name, config);
   if (progressSources.binarySource(name)) return binaryCollector(name, config);
   const digest = crypto.createHash("sha256"), decoder = new StringDecoder("utf8");
   const records = [], counts = new Map(), head = Buffer.alloc(32768);
   let headLength = 0, pending = "", context = "", hasMarkers = false, lineNumber = 0;
   const snapshot = progressSources.snapshotSource(name);
+  const lanternLog = config.ps4_recomp_port === "lantern" && path.basename(name) === "trophies.log";
+  let lastLanternRecord;
   const line = (text) => {
     text = text.replace(/\r$/, "");
     if (snapshot) {
@@ -737,13 +798,19 @@ function logCollector(name, config) {
       const next = gameFromText(text, config.ps4_recomp_port);
       if (next) { context = next; hasMarkers = true; }
     }
-    const match = snapshot ? /^unlocked (\d{1,4}) (\d+)$/.exec(text) : timestampSource(name) ? /^(\d{1,4})\s+(\d+)\s*$/.exec(text) : /(?:Runtime|Trophies): trophy (\d{1,4})(?: \(platinum\))? unlocked\b/.exec(text);
+    const match = snapshot ? /^unlocked (\d{1,4}) (\d+)$/.exec(text) : timestampSource(name) ?
+      (lanternLog ? /^(\d{1,4})\s+(\d+)(?:\s+(unlocked|own-save)(?:\s+\S+)?)?\s*$/ : /^(\d{1,4})\s+(\d+)\s*$/).exec(text) : /(?:Runtime|Trophies): trophy (\d{1,4})(?: \(platinum\))? unlocked\b/.exec(text);
     if (!match) return;
     const id = String(Number(match[1])), count = (counts.get(id) || 0) + 1;
     counts.set(id, count);
     const time = timestampSource(name) ? Number(match[2]) * 1000 : 0;
     if (!Number.isSafeInteger(time) || time < 0 || time > 8640000000000000) throw new Error("Invalid native trophy timestamp");
-    records.push({ key: `${id}:${count}`, id, context, time });
+    // The engine appends an untagged Platinum immediately after the row that
+    // completes its base set. Recovery from an old save stays quiet as a unit.
+    const historical = lanternLog && (match[3] === "own-save" || id === "0" && !match[3] &&
+      lastLanternRecord?.historical && lastLanternRecord.time === time);
+    records.push({ key: `${id}:${count}`, id, context, time, ...(historical ? { historical: true } : {}) });
+    if (lanternLog) lastLanternRecord = { time, historical };
   };
   return {
     push(bytes) {
@@ -764,7 +831,9 @@ function logCollector(name, config) {
       const hash = digest.digest("hex"), cached = parsedLogs.get(target);
       const result = { name, hash, size: stat.size, mtimeMs: stat.mtimeMs,
         identity: `${stat.dev}:${stat.ino}:${stat.birthtimeMs}`,
-        head: head.subarray(0, headLength), hasMarkers, records: cached?.hash === hash ? cached.records : records };
+        head: head.subarray(0, headLength), hasMarkers,
+        ...(lanternLog ? { lantern: true } : {}),
+        records: cached?.hash === hash && (cached.lantern === true) === lanternLog ? cached.records : records };
       parsedLogs.set(target, result);
       return result;
     },
@@ -788,7 +857,7 @@ async function readProgressLog(config, name) {
       collector.push(buffer.subarray(0, bytesRead)); position += bytesRead;
     }
     const after = await handle.stat(), current = await fs.promises.lstat(target);
-    if (after.size < stat.size || progressSources.binarySource(name) && (after.size !== stat.size || after.mtimeMs !== stat.mtimeMs) || current.isSymbolicLink() || current.ino !== stat.ino || current.dev !== stat.dev) {
+    if (after.size < stat.size || (progressSources.binarySource(name) || evacProgress.journalSource(config, name)) && (after.size !== stat.size || after.mtimeMs !== stat.mtimeMs) || current.isSymbolicLink() || current.ino !== stat.ino || current.dev !== stat.dev) {
       throw new Error("PS4 Recomp log changed during reading");
     }
     return collector.finish(target, stat);
@@ -821,7 +890,7 @@ function readProgressLogsSync(config) {
         collector.push(buffer.subarray(0, count)); position += count;
       }
       const after = fs.fstatSync(fd), current = fs.lstatSync(target);
-      if (after.size < stat.size || progressSources.binarySource(name) && (after.size !== stat.size || after.mtimeMs !== stat.mtimeMs) || current.isSymbolicLink() || current.ino !== stat.ino || current.dev !== stat.dev) throw new Error("PS4 Recomp log changed during reading");
+      if (after.size < stat.size || (progressSources.binarySource(name) || evacProgress.journalSource(config, name)) && (after.size !== stat.size || after.mtimeMs !== stat.mtimeMs) || current.isSymbolicLink() || current.ino !== stat.ino || current.dev !== stat.dev) throw new Error("PS4 Recomp log changed during reading");
       return collector.finish(target, stat);
     } catch (error) {
       if (error.code === "ENOENT" || error.code === "ENOTDIR") return { name, missing: true };
@@ -945,7 +1014,7 @@ function loadConfigSnapshot(config, previous = {}, options = {}) {
           let record = current.records[event.key];
           if (record && record.id !== event.id) throw new Error("PS4 Recomp log changed its recorded trophy sequence");
           if (!record) {
-            const historical = !options.live || timestampSource(name) && event.time > 0 && event.time < (options.since || 0) - 2000;
+            const historical = config.ps4_recomp_port === "lantern" && event.historical === true || !options.live || timestampSource(name) && event.time > 0 && event.time < (options.since || 0) - 2000;
             record = { id: event.id, context: event.context, game: "", time: event.time || (historical ? 0 : logRead.observedAt),
               historical, observedAt: logRead.observedAt, session: identity?.session || current.session || "" };
             current.records[event.key] = record;

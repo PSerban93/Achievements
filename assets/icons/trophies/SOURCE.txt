@@ -1,0 +1,17 @@
+PS5 trophy images copied without visual changes from the supplied SAN preset
+"PS5 Style Rare.san": assets/PS5 Gold.png, PS5 Silver.png, PS5 Bronze.png.
+These are the PlayStation trophy decorations referenced by that preset's
+customisation.customicons.ps5.decoration, also used as its rarity badge images.
+They are bundled here so Dashboard does not depend on a SAN installation
+or on the user's preset folder. The original preset archive is unchanged.
+
+Static Platinum trophy image (platinum.png), matching the requested blue orb
+with PlayStation symbols and silver supports, copied without visual changes:
+https://platpursuit.com/static/images/plat.png
+Source page: https://platpursuit.com/my-pursuit/badges/
+The 600 x 600 transparent PNG is bundled for offline use in the table and
+overlay. It does not depend on the SAN Platinum preset's animation.
+
+Rendering: utils/trophy-mode.css crops the different transparent PNG margins
+using object-view-box. The artwork keeps its proportions and fits the same
+square icon frame in each UI context; none of the source PNGs are modified.

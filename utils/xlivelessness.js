@@ -1,4 +1,5 @@
 "use strict";
+const { integrationPlatform } = require("./config-platform-groups");
 
 const crypto = require("crypto");
 const fs = require("fs");
@@ -70,6 +71,8 @@ const DISCOVERY_EXCLUDED_DIRECTORIES = new Set([
   "profile",
   "remote",
   "steam_settings",
+  "xlive-storage",
+  "xlive-title-storage",
   "stats",
 ]);
 
@@ -539,7 +542,7 @@ function detectXLiveLessNessRoot(rootPath, options = {}) {
       (entry) => entry.isFile() && /\.exe\.cfg$/i.test(entry.name),
     );
     if (hasXlive || cfgEntries.length) partial = true;
-    if (hasXlive && cfgEntries.length) {
+    if (hasXlive && !index.has("xlive_steamworks.json") && cfgEntries.length) {
       for (const cfgEntry of cfgEntries) {
         const inspected = inspectExecutablePair(current.directoryPath, cfgEntry, index);
         if (inspected.valid) found.push(inspected);
@@ -687,8 +690,17 @@ async function performXLiveLessNessRootDetection(rootPath, options = {}) {
     const cfgEntries = Array.from(index.values()).filter(
       (entry) => entry.isFile() && /\.exe\.cfg$/i.test(entry.name),
     );
+    const hasBridge = hasXlive && index.get("xlive_steamworks.json")?.isFile() === true;
     if (hasXlive || cfgEntries.length) partial = true;
-    if (hasXlive && cfgEntries.length) {
+    if (hasBridge) {
+      try {
+        found.push(...await require("./xlive-steamworks").inspectDirectory(current.directoryPath, index));
+      } catch (error) {
+        if (rejected.length < 50) rejected.push({ directoryPath: current.directoryPath, provider: "xlive-steamworks", reason: error.message });
+      }
+    }
+    // A bridge JSON owns this directory even if an old XLLN config remains.
+    if (!hasBridge && hasXlive && cfgEntries.length) {
       for (const cfgEntry of cfgEntries) {
         const inspected = await inspectExecutablePairAsync(
           current.directoryPath,
@@ -720,10 +732,11 @@ async function performXLiveLessNessRootDetection(rootPath, options = {}) {
   const gamesByTitleId = new Map();
   for (const match of found) {
     const gameRoot = resolveDetectedGameRoot(root, match.executablePath);
-    const gameKey = `${match.titleId}::${normalizePathForComparison(gameRoot)}`;
+    const gameKey = `${match.provider || XLIVELESSNESS_PLATFORM}::${match.titleId}::${normalizePathForComparison(gameRoot)}`;
     let game = gamesByTitleId.get(gameKey);
     if (!game) {
       game = {
+        ...(match.provider ? { provider: match.provider, steamAppId: match.steamAppId } : {}),
         titleId: match.titleId,
         titleVersion: match.titleVersion,
         root: gameRoot,
@@ -747,6 +760,7 @@ async function performXLiveLessNessRootDetection(rootPath, options = {}) {
         path: match.executablePath,
         process_name: match.processName,
         title_config_path: match.configPath,
+        ...(match.provider ? { storage_root: match.storageRoot } : {}),
       });
     }
   }
@@ -860,6 +874,14 @@ async function detectXLiveLessNessKnownExecutablesAsync(
       (entry) => entry.isFile() && /\.exe\.cfg$/i.test(entry.name),
     );
     if (hasXlive || cfgEntries.length) partial = true;
+    if (hasXlive && index.get("xlive_steamworks.json")?.isFile() === true) {
+      try {
+        found.push(...await require("./xlive-steamworks").inspectDirectory(directoryPath, index));
+      } catch (error) {
+        if (rejected.length < 50) rejected.push({ directoryPath, provider: "xlive-steamworks", reason: error.message });
+      }
+      continue;
+    }
     if (!hasXlive || !cfgEntries.length) continue;
     for (const cfgEntry of cfgEntries) {
       const inspected = await inspectExecutablePairAsync(
@@ -882,10 +904,11 @@ async function detectXLiveLessNessKnownExecutablesAsync(
   const gamesByTitleId = new Map();
   for (const match of found) {
     const gameRoot = resolveDetectedGameRoot(root, match.executablePath);
-    const gameKey = `${match.titleId}::${normalizePathForComparison(gameRoot)}`;
+    const gameKey = `${match.provider || XLIVELESSNESS_PLATFORM}::${match.titleId}::${normalizePathForComparison(gameRoot)}`;
     let game = gamesByTitleId.get(gameKey);
     if (!game) {
       game = {
+        ...(match.provider ? { provider: match.provider, steamAppId: match.steamAppId } : {}),
         titleId: match.titleId,
         titleVersion: match.titleVersion,
         root: gameRoot,
@@ -909,6 +932,7 @@ async function detectXLiveLessNessKnownExecutablesAsync(
         path: match.executablePath,
         process_name: match.processName,
         title_config_path: match.configPath,
+        ...(match.provider ? { storage_root: match.storageRoot } : {}),
       });
     }
   }
@@ -1694,6 +1718,7 @@ async function ensureXLiveLessNessConfig(options = {}) {
   if (configChanged) {
     await writeJsonAtomic(destination.filePath, config, { backup: true });
   }
+  require("./achievement-groups").notifyGenerated(destination.filePath, { created: !existing, regenerated: needsSchemaRefresh, bootMode: options.bootMode });
   return {
     created: !existing,
     updated: !!existing && configChanged,
@@ -1711,15 +1736,7 @@ async function ensureXLiveLessNessConfig(options = {}) {
 }
 
 function isXLiveLessNessConfig(config) {
-  const provider = String(
-    config?.achievement_source?.provider || config?.achievement_provider || "",
-  )
-    .trim()
-    .toLowerCase();
-  return (
-    String(config?.platform || "").trim().toLowerCase() ===
-      XLIVELESSNESS_PLATFORM || provider === XLIVELESSNESS_PROVIDER
-  );
+  return integrationPlatform(config) === XLIVELESSNESS_PLATFORM;
 }
 
 function getXLiveLessNessGamePath(config) {
@@ -1762,6 +1779,7 @@ function isExpectedXLiveLessNessStateFile(config, filePath) {
 }
 
 module.exports = {
+  runXLiveLessNessWorker,
   XLIVELESSNESS_MAX_STATE_BYTES,
   XLIVELESSNESS_PLATFORM,
   XLIVELESSNESS_PROVIDER,

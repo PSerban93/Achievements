@@ -3,6 +3,7 @@ const path = require("path");
 const { execFile } = require("child_process");
 let requireFrameValidation = false;
 let captureMonitor = null;
+let hdrNormalization = null;
 
 function validateCaptureFrame() {
   if (!requireFrameValidation) return Promise.resolve();
@@ -126,6 +127,19 @@ async function captureNativeWindows(outputPath, timeoutMs, hdr) {
           reject(missing);
           return;
         }
+        if (hdr) {
+          for (const line of String(_stdout || "").split(/\r?\n/)) {
+            try {
+              const details = JSON.parse(line);
+              if (details.type === "hdr-white-level" && details.normalization &&
+                  typeof details.normalization === "object") {
+                hdrNormalization = details.normalization;
+              }
+            } catch {}
+          }
+        } else {
+          hdrNormalization = null;
+        }
         resolve(outputPath);
       },
     );
@@ -176,7 +190,18 @@ async function captureGeneric(outputPath) {
         if (err?.code === "capture-frame-unavailable") throw err;
         fallbackError = err?.message || String(err);
         const remainingMs = Math.max(1000, timeoutMs - (Date.now() - startedAt));
-        await captureWindows(outputPath, remainingMs);
+        try {
+          await captureWindows(outputPath, remainingMs);
+        } catch (fallbackFailure) {
+          // Keep the first failure when both attempts fail; otherwise the log
+          // only mentions GDI and hides why the requested HDR capture failed.
+          const failure = new Error(
+            `HDR capture failed (${err?.code || "hdr-capture-failed"}): ${String(fallbackError).slice(0, 1000)}; ` +
+            `SDR fallback failed: ${String(fallbackFailure?.message || fallbackFailure).slice(0, 1000)}`,
+          );
+          failure.code = fallbackFailure?.code || "capture-failed";
+          throw failure;
+        }
         captureMode = "windows-gdi-fallback";
       }
     } else if (process.platform === "win32") {
@@ -185,7 +210,8 @@ async function captureGeneric(outputPath) {
     } else {
       await captureGeneric(outputPath);
     }
-    send({ ok: true, outputPath, captureMode, hdrRequested, fallbackError, monitor: captureMonitor });
+    send({ ok: true, outputPath, captureMode, hdrRequested, fallbackError,
+      hdrNormalization, monitor: captureMonitor });
   } catch (err) {
     fail(err, err?.code || "capture-failed");
   }

@@ -27,7 +27,8 @@ Texture2D<float4> SourceTexture : register(t0);
 cbuffer ToneMapConstants : register(b0)
 {
     float ScenePeak;
-    float3 Padding;
+    float WhiteMultiplier;
+    float2 Padding;
 };
 
 struct VertexOutput
@@ -82,7 +83,7 @@ float4 ps_main(VertexOutput input) : SV_Target
         min((uint)(input.TexCoord.x * width), width - 1),
         min((uint)(input.TexCoord.y * height), height - 1)
     );
-    float3 linearColor = SourceTexture.Load(int3(pixel, 0)).rgb;
+    float3 linearColor = SourceTexture.Load(int3(pixel, 0)).rgb / max(WhiteMultiplier, 0.001);
     float3 mapped = float3(
         linear_to_srgb(tone_map_linear(linearColor.r)),
         linear_to_srgb(tone_map_linear(linearColor.g)),
@@ -95,7 +96,8 @@ float4 ps_main(VertexOutput input) : SV_Target
 #[repr(C)]
 struct ToneMapConstants {
     scene_peak: f32,
-    padding: [f32; 3],
+    white_multiplier: f32,
+    padding: [f32; 2],
 }
 
 fn compile_shader(entry: &'static [u8], target: &'static [u8]) -> Result<Vec<u8>, ToneMapError> {
@@ -160,6 +162,7 @@ impl ToneMapper {
         source_height: u32,
         output_width: u32,
         output_height: u32,
+        white_multiplier: f32,
     ) -> Result<Self, ToneMapError> {
         let vertex_bytecode = compile_shader(b"vs_main\0", b"vs_5_0\0")?;
         let pixel_bytecode = compile_shader(b"ps_main\0", b"ps_5_0\0")?;
@@ -196,8 +199,9 @@ impl ToneMapper {
         let input_view = input_view.ok_or("D3D11 returned no HDR shader-resource view")?;
 
         let constants = ToneMapConstants {
-            scene_peak: HDR_SCENE_PEAK_SCRGB,
-            padding: [0.0; 3],
+            scene_peak: HDR_SCENE_PEAK_SCRGB / white_multiplier,
+            white_multiplier,
+            padding: [0.0; 2],
         };
         let constant_desc = D3D11_BUFFER_DESC {
             ByteWidth: std::mem::size_of::<ToneMapConstants>() as u32,

@@ -1,4 +1,5 @@
 "use strict";
+const { httpError, responseError } = require("./exophase-request-errors");
 
 const SEARCH_PAGE = "https://www.exophase.com/games/";
 const SEARCH_API = "https://api.exophase.com/public/archive/games";
@@ -12,6 +13,9 @@ function catalogError(code, message, details = {}) {
 
 function cleanExophaseTitle(value) {
   return String(value || "")
+    // The catalog treats typographic apostrophes differently from ASCII ones.
+    // Normalize before searching, not only when comparing returned titles.
+    .replace(/[\u2018\u2019\u02bc\uff07]/g, "'")
     .replace(/[™®©]/g, "")
     .replace(/\s*\((?:PS[345]|RPCS3|ShadPS4|KytyPS5|PS[34] Recomp|Xbox 360 Recomp|Xenia|Steam)\)(?:\s*\[\d+\])?\s*$/i, "")
     .replace(/\s+/g, " ").trim();
@@ -19,7 +23,7 @@ function cleanExophaseTitle(value) {
 
 function normalizeTitle(value) {
   return cleanExophaseTitle(value).normalize("NFD").replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase().replace(/['’]/g, "").replace(/[^\p{L}\p{N}]+/gu, " ")
+    .toLowerCase().replace(/&/g, " and ").replace(/['’]/g, "").replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim().replace(/^the\s+|\s+the$/g, "");
 }
 
@@ -67,6 +71,37 @@ function rankCatalogCandidates(games, title, platform) {
     return [{ title: game.title, baseUrl, rank, masterId: game.master_id,
       expectedCount: Number(game.total_awards), regions: game.regions || [] }];
   }).sort((a, b) => b.rank - a.rank);
+}
+
+// These are discovery candidates only. A constructed URL never establishes
+// game identity: the scraper must verify the page's title, console and schema.
+function htmlCatalogCandidates(title, platform, knownUrls = []) {
+  if (!/^(?:ps[345]|steam|gog|epic|uplay|ea|xbox-(?:360|one|series))$/.test(platform)) return [];
+  const clean = cleanExophaseTitle(title).normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const forms = [clean, clean.replace(/'/g, "")];
+  // Exophase sometimes omits the conjunction from an address even when the
+  // page title uses '&' or 'and'. Only URL discovery drops it, never identity.
+  const slugs = [...new Set([...forms, ...forms.map(value => value.replace(/\band\b|&/g, " "))].map(value => value
+    .replace(/&/g, " and ").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")))];
+  const suffixes = /^ps[345]$/.test(platform)
+    ? (platform === "ps3" ? ["ps3", "psn"] : ["psn", platform])
+    : platform.startsWith("xbox-") ? ["xbox", platform] : [platform];
+  const kind = /^ps[345]$/.test(platform) ? "trophies" : "achievements";
+  const generated = suffixes.flatMap(suffix => slugs.filter(slug => slug && slug.length <= 200).map(slug => ({
+    title: cleanExophaseTitle(title), baseUrl: `https://www.exophase.com/game/${slug}-${suffix}/${kind}/`,
+    rank: 2, source: "html-fallback",
+  })));
+  const known = knownUrls.map(url => awardsUrl(url, platform)).filter(Boolean)
+    .map(baseUrl => ({ title: cleanExophaseTitle(title), baseUrl, rank: 2, source: "html-fallback" }));
+  return [...new Map([...known, ...generated].map(candidate => [candidate.baseUrl, candidate])).values()].slice(0, 6);
+}
+
+function htmlPageMatchesPlatform(pageTitle, platform) {
+  const labels = { ps3: ["ps3"], ps4: ["ps4"], ps5: ["ps5"], steam: ["steam"],
+    gog: ["gog"], epic: ["epic"], uplay: ["uplay", "ubisoft connect"], ea: ["ea", "origin"],
+    "xbox-360": ["xbox 360"], "xbox-one": ["xbox one"], "xbox-series": ["xbox series"] };
+  const parts = String(pageTitle || "").toLowerCase().split(/\s+[-|]\s+/);
+  return parts.at(-1)?.trim() === "exophase.com" && parts.at(-2)?.split(/\s*,\s*/).some(label => (labels[platform] || []).includes(label.trim()));
 }
 
 function english(value) {
@@ -127,7 +162,7 @@ function selectCatalogResult(results) {
   return best;
 }
 
-async function searchExophaseCatalog(page, title, { deadline, logger } = {}) {
+async function searchExophaseCatalog(page, title, { deadline, logger, beforeRequest = () => {} } = {}) {
   title = cleanExophaseTitle(title);
   if (!title || /^(?:PPSA\d+|CUSA\d+|NPWR\d+_\d+|\d+)$/i.test(title)) {
     throw catalogError("EXOPHASE_TITLE_REQUIRED", "A game title is required for Exophase catalog lookup");
@@ -142,14 +177,16 @@ async function searchExophaseCatalog(page, title, { deadline, logger } = {}) {
       return ms;
     };
     logger?.info("exophase:catalog:search", { title });
+    beforeRequest();
     const response = await page.goto(`${SEARCH_PAGE}?q=${encodeURIComponent(title)}`, {
       waitUntil: "domcontentloaded", timeout: remaining(),
     });
     if (response && response.status() >= 400) {
-      throw catalogError("EXOPHASE_HTTP_ERROR", `Exophase catalog HTTP ${response.status()}`, { statusCode: response.status() });
+      throw await responseError(response, `Exophase catalog HTTP ${response.status()}`);
     }
     const games = [];
     for (let number = 1; number <= MAX_PAGES; number++) {
+      beforeRequest();
       const result = await page.evaluate(async ({ url, title, timeout }) => {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), timeout);
@@ -159,19 +196,38 @@ async function searchExophaseCatalog(page, title, { deadline, logger } = {}) {
           const response = await fetch(target.toString(), {
             headers: { "X-Requested-With": "XMLHttpRequest" }, signal: controller.signal,
           });
-          if (!response.ok) return { status: response.status };
+          if (!response.ok) return { status: response.status, retryAfter: response.headers.get("retry-after") };
           return { status: response.status, data: await response.json() };
         } catch (error) { return { error: error.name === "AbortError" ? "timeout" : error.message }; }
         finally { clearTimeout(timer); }
       }, { url: number === 1 ? SEARCH_API : `${SEARCH_API}/page/${number}`, title, timeout: remaining() });
-      if (result.error) throw catalogError(result.error === "timeout" ? "EXOPHASE_TIMEOUT" : "EXOPHASE_NETWORK_ERROR",
-        `Exophase catalog request failed: ${result.error}`);
-      if (result.status >= 400) throw catalogError("EXOPHASE_HTTP_ERROR", `Exophase catalog HTTP ${result.status}`, { statusCode: result.status });
-      if (result.data?.success !== true || !(result.data.games === false || Array.isArray(result.data.games?.list))) {
+      let response = result;
+      if (result.error && result.error !== "timeout") {
+        // Browser fetch can hide a rejected CORS/preflight response as "Failed
+        // to fetch". A normal navigation to this fixed public API origin avoids
+        // cross-origin fetch requirements and exposes its actual HTTP status.
+        // Access-denied/challenge pages are still rejected, never bypassed.
+        logger?.info("exophase:catalog:fetch-failed", { title, page: number, error: result.error });
+        const url = new URL(number === 1 ? SEARCH_API : `${SEARCH_API}/page/${number}`);
+        url.searchParams.set("q", title); url.searchParams.set("sort", "updated");
+        beforeRequest();
+        const navigation = await page.goto(url.toString(), { waitUntil: "domcontentloaded", timeout: remaining() });
+        const status = navigation?.status();
+        if (!Number.isInteger(status)) throw catalogError("EXOPHASE_NETWORK_ERROR", "Exophase catalog navigation returned no HTTP response");
+        if (status >= 400) throw await responseError(navigation, `Exophase catalog HTTP ${status}`);
+        const text = await page.evaluate(() => document.querySelector("body > pre")?.textContent || document.body?.innerText || "");
+        try { response = { status, data: JSON.parse(text) }; }
+        catch { throw catalogError("EXOPHASE_INVALID_RESPONSE", "Exophase catalog returned a non-JSON page"); }
+        logger?.info("exophase:catalog:navigation-response", { title, page: number, status });
+      }
+      if (response.error) throw catalogError(response.error === "timeout" ? "EXOPHASE_TIMEOUT" : "EXOPHASE_NETWORK_ERROR",
+        `Exophase catalog request failed: ${response.error}`);
+      if (response.status >= 400) throw httpError(response.status, `Exophase catalog HTTP ${response.status}`, response.retryAfter);
+      if (response.data?.success !== true || !(response.data.games === false || Array.isArray(response.data.games?.list))) {
         throw catalogError("EXOPHASE_INVALID_RESPONSE", "Exophase catalog response is invalid");
       }
-      games.push(...(result.data.games?.list || []));
-      const pages = Number(result.data.games?.pages || result.data.games?.paging?.last || 1);
+      games.push(...(response.data.games?.list || []));
+      const pages = Number(response.data.games?.pages || response.data.games?.paging?.last || 1);
       if (pages <= number) break;
       if (number === MAX_PAGES) throw catalogError("EXOPHASE_AMBIGUOUS", "Exophase catalog search is too broad");
     }
@@ -194,4 +250,4 @@ async function searchExophaseCatalog(page, title, { deadline, logger } = {}) {
   }
 }
 
-module.exports = { cleanExophaseTitle, normalizeTitle, rankCatalogCandidates, compareAchievements, selectCatalogResult, searchExophaseCatalog };
+module.exports = { cleanExophaseTitle, normalizeTitle, titleRank, rankCatalogCandidates, htmlCatalogCandidates, htmlPageMatchesPlatform, compareAchievements, selectCatalogResult, searchExophaseCatalog, validatedAwardsUrl: awardsUrl };

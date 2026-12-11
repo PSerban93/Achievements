@@ -1,9 +1,15 @@
 "use strict";
 const { pathToFileURL } = require("url");
+const { randomUUID } = require("crypto");
 const { findAchievementMedia, findGameMedia } = require("./achievement-media");
 
-function registerAchievementMedia({ ipcMain, getMainWindow, owner, validateOwner, getContext, roots, showMain, logger, getConfigNames }) {
+function registerAchievementMedia({ app, ipcMain, getMainWindow, owner, validateOwner, getContext, roots, showMain, logger, getConfigNames }) {
   let ready = null, pending = null, sequence = 0;
+  const thumbnails = require("./capture-thumbnails").createCaptureThumbnails({ app, logger });
+  const galleryGrants = new Map();
+  const galleryWindows = new WeakSet();
+  let galleryRevision = 0;
+  app.once("will-quit", () => { galleryGrants.clear(); thumbnails.dispose(); });
   const attached = new WeakSet();
   function flush() {
     const window = getMainWindow();
@@ -48,14 +54,41 @@ function registerAchievementMedia({ ipcMain, getMainWindow, owner, validateOwner
   });
   ipcMain.handle("achievement-media:gallery", async (event, payload = {}) => {
     try {
-      if (event.sender !== getMainWindow()?.webContents) throw new Error("Gallery requires the application window");
+      if (event.sender !== getMainWindow()?.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error("Gallery requires the application window");
+      const request = ++galleryRevision;
+      galleryGrants.clear();
+      if (!galleryWindows.has(event.sender)) {
+        galleryWindows.add(event.sender);
+        event.sender.once("destroyed", () => { galleryRevision++; galleryGrants.clear(); });
+      }
       const media = await resolve(event, payload, true);
+      if (request !== galleryRevision) return { screenshot: [], record: [] };
+      const identity = owner(event, payload.configName);
+      logger.info("achievement-media:gallery", { configName: payload.configName, screenshots: media.screenshot.length,
+        records: media.record.length, thumbnails: "on-demand" });
       return Object.fromEntries(Object.entries(media).map(([kind, files]) => [kind,
-        files.map(({ path, ...file }) => ({ ...file, url: pathToFileURL(path).href }))]));
+        files.map(({ path, ...file }) => {
+          if (kind !== "screenshot") return { ...file, url: pathToFileURL(path).href };
+          const thumbnailId = randomUUID();
+          galleryGrants.set(thumbnailId, { file: { ...file, path }, sender: event.sender, configName: payload.configName, identity });
+          return { ...file, thumbnailId };
+        })]));
     } catch (error) {
       logger.warn("achievement-media:gallery-failed", { configName: payload.configName, error: error.message });
       return { screenshot: [], record: [], error: "unavailable" };
     }
+  });
+  ipcMain.handle("achievement-media:thumbnail", async (event, payload = {}) => {
+    try {
+      if (event.sender !== getMainWindow()?.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error("Invalid thumbnail sender");
+      const grant = typeof payload.id === "string" && galleryGrants.get(payload.id);
+      if (!grant || grant.sender !== event.sender) throw new Error("Thumbnail is no longer in the gallery");
+      validateOwner(event, grant.configName, grant.identity);
+      const thumbnail = await thumbnails.get(grant.file);
+      if (galleryGrants.get(payload.id) !== grant) return { success: false };
+      validateOwner(event, grant.configName, grant.identity);
+      return { success: true, url: pathToFileURL(thumbnail).href };
+    } catch { return { success: false }; }
   });
   ipcMain.handle("achievement-media:open", async (event, payload = {}) => {
     try {

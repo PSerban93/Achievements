@@ -8,6 +8,8 @@ const { coordinateSchemaParse } = require("./schema-parse-coordinator");
 const { createLogger } = require("./logger");
 const { schemaConnectionFailure } = require("./schema-download-warning");
 const { updateTopOwnersIds } = require("./update-top-owners");
+const { getSchemaParsePlatform, resolveRuntimeExecutable } = require("./schema-parse-platform");
+const schemaParsePlatform = getSchemaParsePlatform();
 const {
   readSchemaParseLaunchMetadata,
 } = require("./schema-parse-launch-metadata");
@@ -16,7 +18,7 @@ const execFileAsync = promisify(execFile);
 const logger = createLogger("schema-parse");
 const TOP_OWNERS_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const SCHEMA_PARSE_DIRNAME = "schema_parse";
-const SCHEMA_PARSE_ARCHIVE_NAME = "schema_parse.zip";
+const SCHEMA_PARSE_ARCHIVE_NAME = schemaParsePlatform.archiveName;
 const SCHEMA_PARSE_DEFAULT_USERNAME = "goldie_0003";
 const SCHEMA_PARSE_DEFAULT_PASSWORD = "BabaYaga0003";
 const SCHEMA_PARSE_BATCH_CHUNK_SIZE = 20;
@@ -68,63 +70,8 @@ function resolveSchemaParseRuntimeDir(userDataDir = "") {
   return path.join(normalizeUserDataDir(userDataDir), "tools", SCHEMA_PARSE_DIRNAME);
 }
 
-function isPathWithinDirectory(parentDir, candidatePath) {
-  const relative = path.relative(parentDir, candidatePath);
-  return (
-    relative === "" ||
-    (relative !== ".." &&
-      !relative.startsWith(`..${path.sep}`) &&
-      !path.isAbsolute(relative))
-  );
-}
-
 function resolveSchemaParseExecutable(runtimeDir = "") {
-  const runtimeInput = String(runtimeDir || "").trim();
-  if (!runtimeInput) {
-    throw new Error("schema_parse runtime directory is required");
-  }
-
-  const resolvedRuntimeDir = path.resolve(runtimeInput);
-  const candidatePath = path.join(
-    resolvedRuntimeDir,
-    "generate_emu_config.exe",
-  );
-  let realRuntimeDir;
-  let realExecutablePath;
-  try {
-    realRuntimeDir = fs.realpathSync(resolvedRuntimeDir);
-    realExecutablePath = fs.realpathSync(candidatePath);
-  } catch (error) {
-    const wrapped = new Error(
-      `schema_parse executable is unavailable: ${candidatePath}`,
-    );
-    wrapped.code = error?.code || "SCHEMA_PARSE_EXECUTABLE_UNAVAILABLE";
-    throw wrapped;
-  }
-
-  if (
-    !isPathWithinDirectory(realRuntimeDir, realExecutablePath) ||
-    path.basename(realExecutablePath).toLowerCase() !==
-      "generate_emu_config.exe"
-  ) {
-    throw new Error("schema_parse executable resolved outside its runtime");
-  }
-
-  let executableStat;
-  try {
-    executableStat = fs.statSync(realExecutablePath);
-  } catch (error) {
-    const wrapped = new Error(
-      `schema_parse executable cannot be inspected: ${realExecutablePath}`,
-    );
-    wrapped.code = error?.code || "SCHEMA_PARSE_EXECUTABLE_UNAVAILABLE";
-    throw wrapped;
-  }
-  if (!executableStat.isFile()) {
-    throw new Error("schema_parse executable path is not a file");
-  }
-
-  return realExecutablePath;
+  return resolveRuntimeExecutable(runtimeDir, schemaParsePlatform);
 }
 
 function isValidSchemaParseSeedArchive(candidate = "") {
@@ -133,6 +80,7 @@ function isValidSchemaParseSeedArchive(candidate = "") {
 }
 
 function resolveSchemaParseSeedArchive(options = {}) {
+  if (!schemaParsePlatform.supported) return "";
   const explicit = String(options.seedDir || "").trim();
   const candidates = [];
   if (explicit) candidates.push(explicit);
@@ -180,6 +128,7 @@ function copyRecursive(sourceDir, destDir, options = {}) {
 }
 
 async function extractSchemaParseArchive(archivePath, runtimeDir, options = {}) {
+  if (schemaParsePlatform.format === "tar.gz") return require("./schema-parse-tar").extractLinuxRuntime(archivePath, runtimeDir, options);
   const archiveLiteral = String(path.resolve(archivePath)).replace(/'/g, "''");
   const runtimeLiteral = String(path.resolve(runtimeDir)).replace(/'/g, "''");
   const command =
@@ -188,8 +137,10 @@ async function extractSchemaParseArchive(archivePath, runtimeDir, options = {}) 
     `$dest = '${runtimeLiteral}'; ` +
     "New-Item -ItemType Directory -Path $dest -Force | Out-Null; " +
     "Expand-Archive -LiteralPath $archive -DestinationPath $dest -Force";
+  const systemRoot = process.env.SystemRoot || "C:\\Windows";
+  const powershellDir = path.join(systemRoot, "System32", "WindowsPowerShell", "v1.0");
   await execFileAsync(
-    "powershell.exe",
+    path.join(powershellDir, "powershell.exe"),
     [
       "-NoProfile",
       "-NonInteractive",
@@ -203,6 +154,9 @@ async function extractSchemaParseArchive(archivePath, runtimeDir, options = {}) 
       maxBuffer: 8 * 1024 * 1024,
       timeout: options.extractionTimeoutMs || 120000,
       signal: options.signal,
+      // PowerShell 7's Archive module uses .NET APIs unavailable in Windows
+      // PowerShell. Keep its module search path local to this child process.
+      env: { ...process.env, PSModulePath: path.join(powershellDir, "Modules") },
     },
   );
 }
@@ -341,6 +295,7 @@ function readSchemaParseGeneratedDisplayName(appOutputDir = "", appid = "") {
 
 const { createRuntimePreparer } = require("./schema-parse-runtime-preparation");
 const runtimePreparer = createRuntimePreparer({
+  executableName: schemaParsePlatform.executableName,
   logger,
   coordinate: coordinateSchemaParse,
   resolveDir: resolveSchemaParseRuntimeDir,
@@ -353,10 +308,16 @@ const runtimePreparer = createRuntimePreparer({
   mutableNames: SCHEMA_PARSE_MUTABLE_NAMES,
 });
 async function ensureSchemaParseRuntimeReady(options = {}) {
+  if (!schemaParsePlatform.supported) return { status: "unavailable", fallback: true, reason: "platform-runtime-unavailable", runtimeDir: null };
   return runtimePreparer.prepare(options);
 }
 
 function startSchemaParseBootPreparation(options = {}) {
+  if (!schemaParsePlatform.supported) {
+    bootPreparationResult = { status: "unavailable", fallback: true, reason: "platform-runtime-unavailable" };
+    bootPreparationStatus = "unavailable";
+    return Promise.resolve(bootPreparationResult);
+  }
   if (bootPreparationPromise) return bootPreparationPromise;
   const startedAt = Date.now();
   bootPreparationStatus = "preparing";
@@ -1142,6 +1103,7 @@ async function generateSteamSchemasWithSchemaParseBatchUncoordinated(options = {
 }
 
 async function generateSteamSchemaWithSchemaParse(options = {}) {
+  if (!schemaParsePlatform.supported) return { ok: false, reason: "platform-runtime-unavailable" };
   if (process.env.ACHIEVEMENTS_SCHEMA_PARSE_COORDINATED === "1") {
     return coordinateSchemaParse("single", options, () => {});
   }
@@ -1152,6 +1114,7 @@ async function generateSteamSchemaWithSchemaParse(options = {}) {
   return coordinateSchemaParse("single", options, () => generateSteamSchemaWithSchemaParseUncoordinated({ ...options, __preparedRuntime: runtime }));
 }
 async function generateSteamSchemasWithSchemaParseBatch(options = {}) {
+  if (!schemaParsePlatform.supported) return { ok: false, reason: "platform-runtime-unavailable", results: new Map() };
   if (process.env.ACHIEVEMENTS_SCHEMA_PARSE_COORDINATED === "1") {
     return coordinateSchemaParse("batch", options, () => {});
   }

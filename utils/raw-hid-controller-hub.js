@@ -122,11 +122,15 @@ function createRawHidControllerHub(options = {}) {
 
   worker.on("message", handleMessage);
   worker.on("error", (err) => {
+    latestSnapshot = null;
+    available = false;
+    worker?.removeListener("message", handleMessage);
     logger.warn("controller:raw-hid:worker-error", {
       error: err?.message || String(err),
     });
   });
   worker.on("exit", (code) => {
+    worker?.removeListener("message", handleMessage);
     if (shutdownTimer) {
       clearTimeout(shutdownTimer);
       shutdownTimer = null;
@@ -136,6 +140,7 @@ function createRawHidControllerHub(options = {}) {
     }
     worker = null;
     available = false;
+    latestSnapshot = null;
   });
 
   return {
@@ -152,6 +157,8 @@ function createRawHidControllerHub(options = {}) {
       } catch {}
     },
     shutdown() {
+      if (!worker) return;
+      worker.removeListener("message", handleMessage);
       if (shutdownTimer) {
         clearTimeout(shutdownTimer);
         shutdownTimer = null;
@@ -160,9 +167,8 @@ function createRawHidControllerHub(options = {}) {
         worker?.postMessage({ type: "shutdown" });
       } catch {}
       if (worker) {
+        const currentWorker = worker;
         shutdownTimer = setTimeout(() => {
-          const currentWorker = worker;
-          if (!currentWorker) return;
           try {
             currentWorker.terminate();
           } catch {}

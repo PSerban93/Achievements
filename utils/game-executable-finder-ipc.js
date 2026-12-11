@@ -21,9 +21,13 @@ function registerExecutableFinder({ ipcMain, dialog, configsDir, getWindow, t, l
     // Re-read immediately before the atomic write: AE's own exporter or the
     // config editor may have filled the field while discovery was in progress.
     const file = configFile(name), latest = read(name);
-    if (String(latest.executable || "").trim()) return false;
+    const repair = candidate.launchContextOnly &&
+      String(original.executable || "").trim() === candidate.executable && latest.executable === original.executable;
+    if (String(latest.executable || "").trim() && !repair) return false;
     if (String(latest.appid) !== String(original.appid) || latest.platform !== original.platform || latest.save_path !== original.save_path) return false;
-    finder.applyCandidate(latest, candidate);
+    if (repair && (latest.wine_prefix !== original.wine_prefix || latest.wine_runner !== original.wine_runner || latest.lutris_profile !== original.lutris_profile ||
+        candidate.process_name !== undefined && JSON.stringify(latest.process_name) !== JSON.stringify(original.process_name))) return false;
+    if (!finder.applyCandidate(latest, candidate)) return false;
     write(file, latest, { attempts: 1 });
     logger.info("executable-finder:saved", { configName: name, executable: latest.executable, source: candidate.source });
     changed(); return true;
@@ -54,8 +58,10 @@ function registerExecutableFinder({ ipcMain, dialog, configsDir, getWindow, t, l
     const job = begin(event, "one"); if (!job) return { status: "busy" };
     try {
       const original = payload.name ? read(payload.name) : {};
-      const config = payload.persist ? original : { ...original, ...payload.draft };
-      if (String(config.executable || "").trim()) return { status: "existing" };
+      let config = payload.persist ? original : { ...original, ...payload.draft };
+      let repairExisting = payload.persist === false && !!payload.draft && !!String(config.executable || "").trim() &&
+        (["win32", "darwin"].includes(process.platform) || process.platform === "linux" && /\.exe$/i.test(String(config.executable).trim()));
+      if (String(config.executable || "").trim() && !repairExisting) return { status: "existing" };
       let lastProgressAt = 0;
       const onProgress = p => {
         const now = Date.now();
@@ -64,8 +70,17 @@ function registerExecutableFinder({ ipcMain, dialog, configsDir, getWindow, t, l
       // Interactive Find should reach the folder picker promptly. Regeneration
       // and Find All retain their own budgets; a chosen folder gets a fresh one.
       let context = finder.createSearchContext({ signal: job.controller.signal, timeLimitMs: 5_000, onProgress });
-      let result = await search(config, { context, extended: true }, "one", payload.name);
-      const canChooseFolder = String(config.platform).toLowerCase() !== "epic-official";
+      let result = await search(config, { context, extended: true, repairExisting }, "one", payload.name);
+      if (repairExisting && result.diagnostics?.reason === "configured-executable-invalid") {
+        logger.info("executable-finder:configured-invalid", { configName: payload.name || config.name || "", executable: config.executable });
+        // Only the editor's search copy is cleared. The persisted config and
+        // form keep the old path until a replacement is found and accepted.
+        config = { ...config, executable: "" };
+        repairExisting = false;
+        context = finder.createSearchContext({ signal: job.controller.signal, timeLimitMs: 5_000, onProgress });
+        result = await search(config, { context, extended: true }, "one", payload.name);
+      }
+      const canChooseFolder = !repairExisting && String(config.platform).toLowerCase() !== "epic-official";
       const chooseCandidate = async (value, offerFolder) => {
         if (!value.candidates?.length || !["ambiguous", "incomplete"].includes(value.status)) return {};
         context.check();
@@ -73,7 +88,7 @@ function registerExecutableFinder({ ipcMain, dialog, configsDir, getWindow, t, l
         const buttons = [t("cancel"), ...rows.map((r, i) => `${i + 1}. ${path.basename(r.executable)}`)];
         if (offerFolder && canChooseFolder) buttons.push(t("executableFinder.chooseFolder"));
         const choice = await dialog.showMessageBox(getWindow(), { type: "question", title: t("executableFinder.title"),
-          message: t("executableFinder.choose"), detail: rows.map((r, i) => `${i + 1}. ${r.executable}`).join("\n\n"),
+          message: t("executableFinder.choose"), detail: rows.map((r, i) => `${i + 1}. ${r.executable}${process.platform === "linux" && r.lutris_profile ? `\nLutris: ${r.lutris_profile}${r.wine_prefix ? `\n${r.wine_prefix}` : ""}` : ""}`).join("\n\n"),
           buttons, cancelId: 0, defaultId: 0 });
         context.check();
         if (!Number.isInteger(choice.response) || choice.response <= 0) return { cancelled: true };

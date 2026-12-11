@@ -4,8 +4,10 @@ const fs = require("fs");
 const fsp = fs.promises;
 const path = require("path");
 const crypto = require("crypto");
-const { writeJsonAtomic } = require("../atomic-json-store");
 const { JOURNAL, recoverUpdate, commitUpdate, removeStaging } = require("./update-transaction");
+const { checkAdapterReadiness } = require("./adapter-readiness");
+const { defaultAccountFile, checkAccountReadiness } = require("./account-readiness");
+const { prepareBackupConfiguration } = require("./backup-configuration");
 
 const RELEASES_URL = "https://github.com/Roschach96/Achievement-Enabler/releases";
 const ISSUES_URL = "https://github.com/Roschach96/Achievement-Enabler/issues";
@@ -68,7 +70,8 @@ async function walkFiles(root, relative = "", { gameCopy = false } = {}) {
   return result;
 }
 
-function createEnablerStore({ userData, fetchImpl = globalThis.fetch, onProgress = () => {}, logger } = {}) {
+function createEnablerStore({ userData, fetchImpl = globalThis.fetch, onProgress = () => {}, logger, accountFile = defaultAccountFile(),
+  backupConfigFile = path.join(path.dirname(accountFile), "backup_folder.cfg") } = {}) {
   const root = path.join(userData, "AchievementEnabler");
   const stateFile = path.join(root, "state.json");
   let state = {};
@@ -96,14 +99,8 @@ function createEnablerStore({ userData, fetchImpl = globalThis.fetch, onProgress
     return {
       installed: !!folder && fs.existsSync(path.join(folder, ENTRY)), folder,
       version: state.version || "", latest: latest?.tag_name || "", releaseUrl: latest?.html_url || RELEASES_URL,
-      adaptersAcknowledged: state.adaptersAcknowledged === true,
       downloading: !!download, root,
     };
-  }
-  async function save(next) {
-    await fsp.mkdir(root, { recursive: true });
-    await writeJsonAtomic(stateFile, next, { backup: false });
-    state = next;
   }
   async function check(force = false) {
     await recover();
@@ -163,7 +160,6 @@ function createEnablerStore({ userData, fetchImpl = globalThis.fetch, onProgress
       }
       // Preserve supplemental files, but let the official release own its source files.
       const previous = activeFolder();
-      const wasInstalled = snapshot().installed;
       const baseline = new Set(state.files || []);
       if (previous && fs.existsSync(previous)) {
         const info = await fsp.lstat(previous);
@@ -180,7 +176,6 @@ function createEnablerStore({ userData, fetchImpl = globalThis.fetch, onProgress
       const destination = previous || path.join(releases, "current");
       const next = {
         version: String(release.tag_name), active: path.relative(root, destination),
-        adaptersAcknowledged: wasInstalled && state.adaptersAcknowledged === true,
         files: files.map(f => f.relative), digest, installedAt: new Date().toISOString(),
         installationId: crypto.randomUUID(),
       };
@@ -202,19 +197,20 @@ function createEnablerStore({ userData, fetchImpl = globalThis.fetch, onProgress
       download = null;
     }
   }
-  async function acknowledge(value = true) {
-    await recover();
-    if (!snapshot().installed) throw new Error("Download Achievement Enabler first.");
-    await save({ ...state, adaptersAcknowledged: value === true });
-    return snapshot();
-  }
   async function prepareGame(gameFolder, signal) {
     await recover();
     const current = snapshot();
-    if (!current.installed || !current.adaptersAcknowledged) throw new Error("Complete the setup steps first.");
+    if (!current.installed) throw new Error("Download Achievement Enabler first.");
     const game = await fsp.realpath(gameFolder);
     const master = await fsp.realpath(current.folder);
     if (!(await fsp.stat(game)).isDirectory() || inside(root, game) || inside(game, root) || game === path.parse(game).root) throw new Error("Select a separate game installation folder.");
+    const adapterCheck = await checkAdapterReadiness(master, game, signal, { accountFile, installedVersion: current.version });
+    if (!adapterCheck.ready) throw Object.assign(new Error("Setup requirements are incomplete. Check the adapter and account status before starting."), {
+      code: "ENABLER_ADAPTERS_NOT_READY", adapterCheck,
+    });
+    signal?.throwIfAborted();
+    const backup = await prepareBackupConfiguration({ configFile: backupConfigFile, folder: path.join(root, "script-backup"), signal });
+    logger?.info("enabler:backup-config", backup);
     // The unmodified upstream entry point uses its own location as the game root.
     for (const relative of await walkFiles(master, "", { gameCopy: true })) {
       signal?.throwIfAborted();
@@ -231,9 +227,21 @@ function createEnablerStore({ userData, fetchImpl = globalThis.fetch, onProgress
       if ((await fsp.lstat(target).catch(error => { if (error.code === "ENOENT") return null; throw error; }))?.isSymbolicLink()) throw new Error("A setup destination is a link.");
       await fsp.copyFile(path.join(master, relative), target);
     }
-    return { folder: game, script: path.join(game, ENTRY), version: current.version };
+    return { folder: game, script: path.join(game, ENTRY), version: current.version, adapterCheck, backup };
   }
-  return { snapshot, check, install, acknowledge, prepareGame, recover, cancelDownload: () => download?.abort(), root };
+  async function checkAdapters(gameFolder, signal) {
+    await recover();
+    const current = snapshot();
+    if (!current.installed) return { ready: false, status: "not-installed", adapters: [], missing: [] };
+    return checkAdapterReadiness(await fsp.realpath(current.folder), gameFolder, signal, { accountFile, installedVersion: current.version });
+  }
+  async function accountFolder(gameFolder) {
+    const account = await checkAccountReadiness({ accountFile, gameFolder });
+    const folder = path.dirname(account.path);
+    await fsp.mkdir(folder, { recursive: true });
+    return folder;
+  }
+  return { snapshot, check, install, prepareGame, checkAdapters, accountFolder, recover, cancelDownload: () => download?.abort(), root };
 }
 
 module.exports = { createEnablerStore, archiveFiles, inside, walkFiles, ENTRY, RELEASES_URL, ISSUES_URL };

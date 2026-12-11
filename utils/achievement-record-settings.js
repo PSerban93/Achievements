@@ -79,9 +79,9 @@ function shouldEnableAchievementRecorder(options = {}) {
     options.prefs && typeof options.prefs === "object" ? options.prefs : {};
   const configName = String(options.configName || "").trim();
   return (
-    platform === "win32" &&
-    !["nvidia", "amd"].includes(prefs.recordBackend) &&
-    prefs.disableAchievementRecords === false &&
+    (platform === "win32" || platform === "darwin" || platform === "linux" && process.arch === "x64") &&
+    (platform !== "win32" || !["nvidia", "amd"].includes(prefs.recordBackend)) &&
+    (platform === "linux" ? prefs.linuxRecordingEnabled === true : platform === "darwin" ? prefs.macRecordingEnabled === true : prefs.disableAchievementRecords === false) &&
     options.configMode === "active" &&
     configName.length > 0
   );

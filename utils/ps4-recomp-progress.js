@@ -6,6 +6,7 @@ const fs = require("fs");
 const path = require("path");
 const { regular, directory } = require("./ps4-recomp-installation");
 const { collection } = require("./ps4-recomp-collections");
+const evac = require("./ps4-recomp-evac-progress");
 
 function listing(folder) {
   if (!directory(folder)) return [];
@@ -17,7 +18,7 @@ function snapshotFolder(config) {
   return /^NPWR\d{5}_\d{2}$/i.test(config.ps4_recomp_npcommid || "")
     ? path.join(config.ps4_recomp_user_root, "trophy", config.ps4_recomp_npcommid.toUpperCase()) : "";
 }
-function timestampSource(name) { return /^(?:trophies\.log|unlocked\.txt|progress_user\d+\.txt)$/i.test(path.basename(name)); }
+function timestampSource(name) { return /^(?:trophies\.log|unlocked\.txt|progress_user\d+\.txt|unlocks\.bin)$/i.test(path.basename(name)); }
 function snapshotSource(name) { return /^progress_user\d+\.txt$/i.test(path.basename(name)); }
 function bitsetSource(name) { return /^trophies\.dat$/i.test(path.basename(name)); }
 function binarySource(name) { return bitsetSource(name) || /^CUSA\d{5}-user\d+\.bin$/i.test(path.basename(name)); }
@@ -57,7 +58,11 @@ function binaryProfiles(config, user) {
   return selected;
 }
 function files(config) {
+  if (config.ps4_recomp_port === "evac") return evac.paths(config);
   const user = config.ps4_recomp_user_root || path.dirname(config.save_path || "");
+  // Lantern's append-only journal owns this exact player profile. Do not fall
+  // through to shared session logs or another format if it has not appeared yet.
+  if (config.ps4_recomp_port === "lantern") return [path.join(user, "trophies.log")];
   const logRoot = config.ps4_recomp_log_root || user;
   // Collection ownership still comes from the existing session router.
   if (collection(config.ps4_recomp_port)) return [path.join(logRoot, "last_run.log")];

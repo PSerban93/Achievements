@@ -1,0 +1,484 @@
+/* Xbox Series X optional compatibility; see SAN_SOURCE.txt. */
+@font-face {
+    font-family: "Noto Sans";
+    src: url("../../../fonts/NotoSans-Light.ttf");
+}
+
+:root {
+
+    --holdtime: 0s;
+
+
+    font-size: calc(0.8px + (var(--notifyheight) * 0.21)) !important;
+}
+
+.wrapper#achcontent {
+    padding-right: calc((var(--notifyheight) / 2) - (10px * var(--scale)));
+}
+
+.wrapper#achcontent > #desc {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2 !important;
+    text-overflow: ellipsis;
+    overflow: hidden;
+}
+
+
+
+@font-face {
+    font-family: "Noto Sans Regular";
+    src: url("../../../fonts/NotoSans-Regular.ttf");
+}
+
+
+
+:root {
+    --s: url("../../../img/s.svg");
+}
+
+
+
+.wrapper#achcont {
+    --start: var(--notifyheight);
+    --finish: shrink calc(var(--transition) * 2) calc(var(--displaytime) - (var(--transition) * 5)) cubic-bezier(0.75,0,1,1) forwards;
+    overflow: visible !important;
+    position: relative;
+    width: var(--start);
+    height: var(--notifyheight);
+    place-self: center;
+    opacity: var(--opacity);
+    animation:
+        expand var(--transition) calc((var(--transition) * 7) + var(--holdtime, 0s)) cubic-bezier(0,0.5,1,1) forwards,
+        var(--finish);
+}
+
+
+body[fastanim] .wrapper#achcont,
+body[fastanim] .wrapper#ssdisplay::before {
+    --finish: fadeout calc(var(--transition) * 2) calc(var(--displaytime) - (var(--transition) * 2)) forwards;
+}
+
+body[bgonly] .wrapper#achcont {
+    opacity: 1;
+}
+
+@keyframes expand {
+    to { width: var(--notifywidth); }
+}
+
+@keyframes shrink {
+    to { width: var(--start); }
+}
+
+
+
+.wrapper#bg {
+    --finish: fadeout var(--transition) calc(var(--displaytime) - (var(--transition) * 3)) forwards;
+    --elemopacity: 1;
+    position: relative !important;
+    overflow: hidden !important;
+    border-radius: var(--roundness) !important;
+    width: 100%;
+    height: 100% !important;
+    opacity: 0;
+    animation:
+        fadein var(--transition) calc((var(--transition) * 7) + var(--holdtime, 0s)) cubic-bezier(0, 0.5, 1, 1) forwards,
+        var(--finish);
+}
+
+
+body[fastanim] .wrapper#bg {
+    --finish: none;
+}
+
+body[bgonly] .wrapper#bg {
+    --elemopacity: var(--opacity);
+}
+
+#overlay {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    translate: -150% -50%;
+    transform: skew(-30deg,0deg);
+    width: 30vw;
+    height: calc(var(--notifyheight) * 2);
+    place-self: center;
+    background-color: white;
+    opacity: 0;
+    filter: blur(3rem);
+    z-index: 10;
+    animation:
+        overlay calc(var(--transition) * 10) calc(var(--displaytime) / 7 + (var(--transition) * 2.5)) linear,
+        overlay calc(var(--transition) * 10) calc(var(--displaytime) / 2 + calc(var(--transition)) * 2.5) linear forwards;
+}
+
+@keyframes overlay {
+    50% {
+        translate: 0 -50%;
+        opacity: 0.25;
+    }
+
+    to {
+        translate: 100% -50%;
+        opacity: 0;
+    }
+}
+
+.wrapper#achiconwrapper {
+    isolation: isolate;
+}
+
+
+
+body:not([fastanim]) .wrapper#achiconwrapper,
+#iconborder {
+    animation: scaledown calc(var(--transition) * 2) calc(var(--displaytime) - calc(var(--transition) * 2)) cubic-bezier(1, 0, 1, 1) forwards;
+}
+
+
+.wrapper#achiconwrapper > * {
+    grid-column-start: 1;
+    grid-row-start: 1;
+}
+
+#iconbg {
+
+
+--finish: scaledown calc(var(--transition) * 2) calc(var(--displaytime) - calc(var(--transition) * 2)) cubic-bezier(1, 0, 1, 1) forwards;
+
+    width: var(--notifyheight);
+    height: var(--notifyheight);
+    scale: 0;
+    border-radius: var(--roundness);
+    background-color: var(--secondarycolor);
+    grid-column-start: 1;
+    animation:
+        scaleup var(--transition) ease-in-out forwards,
+        var(--finish);
+}
+
+body[fastanim] #iconbg {
+    --finish: none;
+}
+
+body[bgonly] #iconbg {
+    opacity: var(--opacity);
+}
+
+@keyframes scaleup {
+    to { scale: 1; }
+}
+
+
+
+#achicon,
+#iconborder {
+    --finish: fadeout var(--transition) calc(var(--displaytime) - (var(--transition) * 5)) forwards;
+    --elemopacity: 1;
+    opacity: 0;
+    animation:
+        fadein var(--transition) calc((var(--transition) * 7) + var(--holdtime, 0s)) forwards,
+        var(--finish);
+}
+
+
+#achicon {
+    z-index: 1;
+}
+
+body[fastanim] #achicon,
+body[fastanim] #iconborder {
+    --finish: none;
+}
+
+
+
+#logo {
+    --elemopacity: 1;
+    width: 100%;
+    height: 100%;
+    scale: 0;
+    background: var(--logo) center / contain no-repeat;
+    place-self: center;
+    z-index: 0;
+    animation:
+        popin var(--transition) ease-in-out forwards,
+        fadeout var(--transition) calc((var(--transition) * 7) + var(--holdtime, 0s)) forwards,
+        fadein var(--transition) calc(var(--displaytime) - (var(--transition) * 5)) forwards;
+    transform: scale(var(--logoscale));
+}
+
+@keyframes popin {
+    50% { scale: 1; }
+    to { scale: 1; }
+}
+
+
+@keyframes scaledown {
+    to { scale: 0; }
+}
+
+
+
+.wrapper#achcontent {
+    overflow: hidden !important;
+    --finish: removecolumngap calc(var(--transition) * 2) calc(var(--displaytime) - (var(--transition) * 5)) forwards;
+    column-gap: 0;
+    animation:
+        addcolumngap 1ms calc((var(--transition) * 7) + var(--holdtime, 0s)) forwards,
+        var(--finish);
+}
+
+
+body[fastanim] .wrapper#achcontent {
+    --finish: none;
+}
+
+@keyframes addcolumngap {
+    to { column-gap: calc(10px * var(--scale)); }
+}
+
+@keyframes removecolumngap {
+    to { column-gap: 0; }
+}
+
+body[main]:not([ss]) #achicon,
+body[main]:not([ss]) #iconborder,
+body[rare]:not([ss]) #achicon,
+body[rare]:not([ss]) #iconborder,
+body[plat] #achicon,
+body[plat] #iconborder {
+    display: none !important;
+}
+
+body[main]:not([ss]) #logo,
+body[rare]:not([ss]) #logo,
+body[plat] #logo {
+    opacity: 1 !important;
+    animation: popin var(--transition) ease-in-out forwards !important;
+    z-index: 2;
+}
+
+body[plat] #logo {
+    filter: url(#san-xbox-tint-star) drop-shadow(0 0 4px rgba(255,255,255,0.25));
+}
+
+body[plat] #unlockmsg {
+    font-family: "customfont", "Noto Sans Regular", "Noto Sans", "Roboto" !important;
+}
+
+.wrapper#achiconwrapper,
+#logo {
+    overflow: visible !important;
+}
+
+#laurel {
+    display: none;
+    position: absolute !important;
+    left: 50% !important;
+    width: 140% !important;
+    height: 140% !important;
+    object-fit: contain;
+    z-index: 5 !important;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.2s ease-out;
+    filter: url(#san-xbox-tint);
+}
+
+body[rare]:not([ss]) #laurel,
+body[plat]:not([ss]) #laurel {
+    display: block;
+}
+
+body[rare]:not([ss]) #laurel.show,
+body[plat]:not([ss]) #laurel.show {
+    opacity: 1;
+}
+
+body[rare]:not([ss]) #laurel {
+    bottom: calc(-19px * var(--scale, 1)) !important;
+    translate: -41% 0 !important;
+    scale: 1.10 1 !important;
+    transform-origin: center bottom !important;
+    filter: url(#san-xbox-tint) drop-shadow(0 1px 4px rgba(0,0,0,0.6));
+}
+
+body[plat]:not([ss]) #laurel {
+    bottom: calc(-19px * var(--scale, 1)) !important;
+    translate: -41% 0 !important;
+    scale: 1.10 1 !important;
+    transform-origin: center bottom !important;
+    filter: url(#san-xbox-tint) drop-shadow(0 1px 4px rgba(0,0,0,0.6));
+}
+
+body[fastanim] #laurel.show {
+    animation: fadeout calc(var(--transition) * 2) calc(var(--displaytime) - (var(--transition) * 5)) forwards;
+}
+
+
+
+
+
+.wrapper#achcontent > span {
+    font-family: "customfont", "Noto Sans", "Roboto";
+    opacity: 0;
+    line-height: calc(1.35rem * var(--fontsize));
+}
+
+.wrapper#achcontent:has(#unlockmsg):has(#decoration) > span {
+    grid-column: 2 / span 2;
+}
+
+#unlockmsg {
+    grid-row-start: 1;
+}
+
+#achcontent > #title {
+    position: relative;
+    grid-row-start: 2;
+    -webkit-line-clamp: 1;
+}
+
+#title:empty::before,
+#title:empty::after {
+    display: none;
+}
+
+body:not([ss]) .wrapper#achcontent:has(#unlockmsg):has(#decoration) #title::before,
+body[ss] .wrapper#achcontent:has(#title):has(#decoration) #desc::before {
+    --ssize: 30%;
+    content: attr(gs) attr(unit) " - ";
+    padding-left: calc(1.25rem * var(--fontsize));
+    background: var(--s) left / var(--ssize) no-repeat;
+}
+
+body:not([ss]) .wrapper#achcontent:has(#unlockmsg):has(#decoration) #title[unit="%"]::before,
+body[ss] .wrapper#achcontent:has(#title):has(#decoration) #desc[unit="%"]::before {
+    --ssize: 20%;
+}
+
+
+
+#unlockmsg,
+#title {
+    --finish: slideup calc(var(--transition) * 2) calc(var(--displaytime) / 2 - calc(var(--transition)) * 2) cubic-bezier(0.5, 0, 1, 1) forwards;
+    --elemopacity: 1;
+    --translate: -100vh;
+    animation:
+        fadein calc(var(--transition) * 2) calc((var(--transition) * 8.5) + var(--holdtime, 0s)) forwards,
+        var(--finish);
+}
+
+body:not([alldetails]) #unlockmsg,
+body:not([alldetails]) #title {
+    --finish: fadeout calc(var(--transition) * 2) calc(var(--displaytime) - (var(--transition) * 6)) forwards;
+}
+
+body:not([alldetails]) .wrapper#achcontent > #desc {
+    display: none;
+}
+
+
+
+
+body[fastanim] #unlockmsg,
+body[fastanim] #title {
+    --finish: slideup calc(var(--transition) * 2) calc(var(--displaytime) / 2) cubic-bezier(0.5, 0, 1, 1) forwards;
+}
+
+@keyframes fadein {
+    to { opacity: var(--elemopacity); }
+}
+
+@keyframes fadeout {
+    to { opacity: 0; }
+}
+
+@keyframes slideup {
+    to { translate: 0 var(--translate); }
+}
+
+.wrapper#achcontent > #desc {
+    --start: slideup calc(var(--transition) * 2) calc(var(--displaytime) / 2 - calc(var(--transition)) * 2) cubic-bezier(0.5, 0, 1, 1) forwards;
+
+
+--finish: fadeout calc(var(--transition) * 2) calc(var(--displaytime) - (var(--transition) * 6)) forwards;
+
+    --translate: 0;
+    align-self: center;
+    grid-row: 1 / span 2;
+    translate: 0 100vh;
+    opacity: 1;
+    animation:
+        var(--start),
+        var(--finish);
+}
+
+body[fastanim] .wrapper#achcontent > #desc {
+    --start: slideup calc(var(--transition) * 2) calc(var(--displaytime) / 2) cubic-bezier(0.5, 0, 1, 1) forwards;
+    --finish: fadeout calc(var(--transition) * 2) calc(var(--displaytime) - (var(--transition) * 2)) forwards;
+}
+
+body[ss] #unlockmsg {
+    display: none;
+}
+
+body[ss] .wrapper#bg,
+body[ss] #iconbg {
+    scale: 1;
+    opacity: 1;
+}
+
+body[ss] #logo {
+    display: none;
+}
+
+body[ss] #achicon {
+    opacity: 1;
+}
+
+body[ss] .wrapper#achcontent {
+    column-gap: calc(10px * var(--scale));
+}
+
+body[ss] .wrapper#achcontent > #title {
+    grid-row: 1 / span 1;
+}
+
+body[ss] .wrapper#achcontent > #desc {
+    translate: 0 0;
+    grid-row: 2 / span 1;
+}
+
+.wrapper#ssdisplay::before {
+    --finish: ssslideout calc(var(--transition) * 2) calc(var(--displaytime) - (var(--transition) * 13.5)) forwards;
+    animation:
+        ssslidein calc(var(--transition) * 2) calc((var(--transition) * 8.5)) forwards,
+        var(--finish);
+}
+
+body:not([ss])[ssdisplay] .wrapper#achcont {
+    --ssbrin: ssbrin calc(var(--transition) * 2) calc((var(--transition) * 7)) forwards;
+    --ssbrout: ssbrout calc(var(--transition) * 2) calc(var(--displaytime) - (var(--transition) * 12.25)) forwards;
+    animation:
+        expand var(--transition) calc(var(--transition) * 6) cubic-bezier(0,0.5,1,1) forwards,
+        var(--ssbrin),
+        var(--ssbrout),
+        var(--finish);
+}
+
+body:not([ss])[ssdisplay] .wrapper#bg {
+    animation:
+        fadein var(--transition) calc(var(--transition) * 6) cubic-bezier(0, 0.5, 1, 1) forwards,
+        var(--ssbrin),
+        var(--ssbrout),
+        var(--finish);
+}
+
+body:not([ss])[ssdisplay][fastanim] .wrapper#achcont,
+body:not([ss])[ssdisplay][fastanim] .wrapper#bg {
+    --ssbrout: none;
+}

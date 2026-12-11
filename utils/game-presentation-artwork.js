@@ -14,7 +14,12 @@ function createArtworkResolver(measure) {
       if (cache.has(key)) return cache.get(key);
       if (inflight.has(key)) return inflight.get(key);
       const job = (async () => {
-        const size = await measure(await fs.readFile(file));
+        const buffer = await fs.readFile(file);
+        // Artwork import/download owns payload validation. Measuring a cached
+        // version must not allocate another full-resolution image or renderer.
+        const header = require("./game-artwork-image").encodedSize(buffer);
+        const size = header?.width > 0 && header?.height > 0 && header.width * header.height <= 24 * 1024 * 1024
+          ? header : await measure(buffer);
         const result = size?.width && size?.height ? { url: pathToFileURL(file).href + `?m=${stat.mtimeMs}`, width: size.width, height: size.height } : null;
         if (cache.size >= 96) cache.delete(cache.keys().next().value);
         cache.set(key, result); return result;
@@ -25,7 +30,7 @@ function createArtworkResolver(measure) {
   return async function resolve({ config, userDataDir, cover = "", header = "" }) {
     const platform = String(config.platform || ""), appid = String(config.appid || "");
     if (!/^[\p{L}\p{N}_.:-]{1,180}$/u.test(platform) || !/^[\p{L}\p{N}_.:-]{1,180}$/u.test(appid)) return { hero: null, cover: null };
-    const dir = path.join(userDataDir, "images", platform, appid);
+    const dir = storage.directory({ userDataDir, config });
     const candidates = [config.custom_hero_path, config.custom_background_path, config.custom_header_path,
       ...storage.candidatePaths(dir, "game-cover-hero"), header];
     let hero = null;

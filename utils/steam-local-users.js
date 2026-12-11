@@ -1,5 +1,6 @@
 const fs = require("fs");
 const path = require("path");
+const { steamRoots } = require("./platform-source-contexts");
 const { execFileSync } = require("child_process");
 const { createLogger } = require("./logger");
 
@@ -94,7 +95,7 @@ function getSteamRootCandidates(hintPaths = []) {
     readRegistryValue("HKLM\\SOFTWARE\\Valve\\Steam", "InstallPath"),
   );
 
-  const envCandidates = [
+  const envCandidates = process.platform !== "win32" ? steamRoots() : [
     process.env["ProgramFiles(x86)"]
       ? path.join(process.env["ProgramFiles(x86)"], "Steam")
       : "",

@@ -730,6 +730,7 @@ async function generateConfigFromTrophyDir(trophyDir, configsDir, options = {}) 
         schemaDir,
       });
     }
+    require("./achievement-groups").notifyGenerated(existing.filePath, { regenerated: schemaChanged, bootMode });
     return {
       ...merged,
       configPath: existing.filePath,
@@ -748,6 +749,7 @@ async function generateConfigFromTrophyDir(trophyDir, configsDir, options = {}) 
     filePath: configPath,
     schemaDir,
   });
+  require("./achievement-groups").notifyGenerated(configPath, { created: true, bootMode });
   return {
     ...payload,
     configPath,

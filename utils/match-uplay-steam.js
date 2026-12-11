@@ -219,23 +219,37 @@ function appendSteamDbEntries(entries) {
 
 function httpGet(url) {
   return new Promise((resolve, reject) => {
-    const req = https.get(url, (res) => {
+    let req, deadline, settled = false;
+    const finish = (error, data) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      if (error) reject(error); else resolve(data);
+    };
+    const timeout = () => {
+      const error = Object.assign(new Error(`Request timed out for ${url}`), { code: "ETIMEDOUT" });
+      finish(error);
+      req?.destroy(error);
+    };
+    // Socket inactivity alone does not bound DNS, TLS or a trickling response.
+    deadline = setTimeout(timeout, HTTP_TIMEOUT_MS);
+    try { req = https.get(url, (res) => {
+      res.on("error", error => finish(error));
       if (res.statusCode !== 200) {
-        reject(new Error(`HTTP ${res.statusCode} for ${url}`));
+        finish(new Error(`HTTP ${res.statusCode} for ${url}`));
         res.resume();
         return;
       }
       let data = "";
       res.setEncoding("utf8");
       res.on("data", (chunk) => (data += chunk));
-      res.on("end", () => resolve(data));
-    });
+      res.on("end", () => finish(null, data));
+      res.on("aborted", () => finish(new Error(`Response interrupted for ${url}`)));
+    }); } catch (error) { finish(error); return; }
 
-    req.setTimeout(HTTP_TIMEOUT_MS, () => {
-      req.destroy(new Error(`Request timed out for ${url}`));
-    });
+    req.setTimeout(HTTP_TIMEOUT_MS, timeout);
 
-    req.on("error", reject);
+    req.on("error", error => finish(error));
   });
 }
 

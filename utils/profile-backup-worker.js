@@ -16,6 +16,7 @@ function compact(result) {
           createdAt: result.manifest.createdAt || null,
           appVersion: result.manifest.appVersion || null,
           sourceUserDataRoot: result.manifest.sourceUserDataRoot || null,
+          automaticBackup: result.manifest.automaticBackup || null,
         }
       : null,
   };
@@ -38,7 +39,7 @@ function reportProgress(progress = {}) {
         });
         break;
       case "inspect":
-        result = await inspectProfileBackup(workerData?.payload?.archivePath);
+        result = await inspectProfileBackup(workerData?.payload?.archivePath, { verifyData: workerData?.payload?.verifyData === true });
         break;
       case "stage":
         result = await stageProfileRestore({

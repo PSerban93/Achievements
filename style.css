@@ -23,6 +23,9 @@
   --app-input-bg: #171923;
   --app-input-bg-focus: #151826;
   --app-image-bg: #1a1b23;
+  --achievement-icon-size: 60px;
+  --achievement-text-size: 1rem;
+  --dashboard-stats-text-color: var(--app-text);
   --app-radius-xs: 3px;
   --app-radius-sm: 4px;
   --app-radius-md: 6px;
@@ -850,7 +853,11 @@ h1 {
   position: relative;
   color: var(--dracula-foreground);
   border: 1px solid var(--dracula-purple);
-  -webkit-app-region: no-drag;
+  /* The fixed backdrop already excludes the modal from window dragging.
+     Do not propagate no-drag into scrolled descendants (including Shadow DOM):
+     Electron can otherwise subtract their offscreen bounds from the titlebar. */
+  app-region: initial;
+  -webkit-app-region: initial;
   scrollbar-width: none;
   -ms-overflow-style: none;
 }
@@ -1290,8 +1297,8 @@ select option:disabled {
 }
 
 .achievements img {
-  width: 60px;
-  height: 60px;
+  width: var(--achievement-icon-size);
+  height: var(--achievement-icon-size);
   object-fit: contain;
   border-radius: var(--app-radius-lg);
 }
@@ -1422,11 +1429,17 @@ select option:disabled {
   pointer-events: none;
 }
 
-.ach-header-search {
+.ach-header-search,
+.ach-header-actions {
   display: flex;
   align-items: center;
   gap: 8px;
   margin-left: auto;
+}
+
+.ach-header-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
 .ach-search-btn {
@@ -3454,161 +3467,6 @@ body.profile-importing #bootLoading {
   line-height: 1.45;
 }
 
-.settings-stats-layout {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.settings-stats-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
-  gap: 12px;
-}
-
-.settings-stat-card {
-  min-height: 96px;
-  box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 16px;
-  border: 1px solid var(--app-border-subtle);
-  border-radius: var(--app-radius-lg);
-  background: var(--app-card-bg);
-  box-shadow: var(--app-shadow-control);
-}
-
-.settings-stat-card span {
-  color: var(--app-muted);
-  font-size: 12px;
-  line-height: 1.35;
-}
-
-.settings-stat-card strong {
-  color: var(--app-text);
-  font-size: 25px;
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
-}
-
-.settings-stats-completion {
-  padding: 16px;
-  border: 1px solid var(--app-border-subtle);
-  border-radius: var(--app-radius-lg);
-  background: var(--app-panel-bg-strong);
-}
-
-.settings-stats-completion-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 10px;
-  color: var(--app-text);
-}
-
-.settings-stats-completion-header strong {
-  color: var(--dracula-cyan);
-  font-size: 18px;
-  font-variant-numeric: tabular-nums;
-}
-
-.settings-stats-progress-track {
-  width: 100%;
-  height: 10px;
-  overflow: hidden;
-  border-radius: 999px;
-  background: var(--app-input-bg);
-  box-shadow: inset 0 0 0 1px var(--app-border-subtle);
-}
-
-.settings-stats-progress-bar {
-  width: 0;
-  height: 100%;
-  border-radius: inherit;
-  background: linear-gradient(
-    90deg,
-    var(--dracula-purple),
-    var(--dracula-cyan)
-  );
-  transition: width 180ms ease;
-}
-
-.settings-stats-coverage {
-  margin: 0;
-  text-align: center;
-}
-
-.settings-stats-breakdown {
-  min-width: 0;
-  padding: 16px;
-  border: 1px solid var(--app-border-subtle);
-  border-radius: var(--app-radius-lg);
-  background: var(--app-panel-bg-strong);
-}
-
-.settings-stats-breakdown h5 {
-  margin: 0 0 12px;
-  color: var(--app-text);
-  font-size: 14px;
-}
-
-.settings-stats-table-wrap {
-  width: 100%;
-  overflow-x: auto;
-  border: 1px solid var(--app-border-subtle);
-  border-radius: var(--app-radius-md);
-  background: var(--app-card-bg);
-}
-
-.settings-stats-table {
-  width: 100%;
-  min-width: 1080px;
-  border-collapse: collapse;
-  color: var(--app-text);
-  font-size: 12px;
-}
-
-.settings-stats-table th,
-.settings-stats-table td {
-  padding: 11px 12px;
-  border-bottom: 1px solid var(--app-border-subtle);
-  white-space: nowrap;
-}
-
-.settings-stats-table thead th {
-  color: var(--app-muted);
-  font-weight: 600;
-  text-align: left;
-  background: var(--app-input-bg);
-}
-
-.settings-stats-table tbody th {
-  font-weight: 600;
-  text-align: left;
-}
-
-.settings-stats-table tbody tr:last-child th,
-.settings-stats-table tbody tr:last-child td {
-  border-bottom: 0;
-}
-
-.settings-stats-table tbody tr:hover {
-  background: color-mix(in srgb, var(--dracula-cyan) 7%, transparent);
-}
-
-.settings-stats-table-number {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
-
-.settings-stats-platform-empty {
-  margin: 12px 0 0;
-  text-align: center;
-}
-
 .changelog-list {
   display: grid;
   gap: 12px;
@@ -3725,10 +3583,6 @@ body.profile-importing #bootLoading {
 
   .settings-logs-autoscroll {
     margin-left: 0;
-  }
-
-  .settings-stats-grid {
-    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
   }
 
   .settings-backup-card {
@@ -4098,6 +3952,26 @@ body.profile-importing #bootLoading {
   display: flex;
 }
 
+#embeddedGameCompletionBadge {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  width: 66px;
+  height: 90px;
+  min-width: 66px;
+  min-height: 90px;
+  max-width: 66px;
+  max-height: 90px;
+  object-fit: contain;
+  pointer-events: none;
+  user-select: none;
+  z-index: 5;
+}
+
+#embeddedGameImage.is-cover-editing > #embeddedGameCompletionBadge {
+  visibility: hidden;
+}
+
 #embeddedCoverEditor {
   box-sizing: border-box;
   flex: 0 0 100%;
@@ -4334,7 +4208,7 @@ body.profile-importing #bootLoading {
 }
 
 #dashboardStats strong {
-  color: var(--app-text);
+  color: var(--dashboard-stats-text-color);
 }
 
 #dashboardStats .sep {
@@ -4657,6 +4531,7 @@ body.profile-importing #bootLoading {
 }
 
 #dashboardOverlay :is(button, input, select):focus,
+#dashboardSortMenu > summary:focus,
 #dashboardCollectionCreateModal :is(button, input):focus,
 #dashboardCollectionsModal :is(button, input):focus {
   outline: 2px solid var(--app-accent-2);
@@ -5155,7 +5030,7 @@ body.profile-importing #bootLoading {
 }
 
 .dashboard-stat-copy > span {
-  color: var(--app-text);
+  color: var(--dashboard-stats-text-color);
   font-size: 12px;
   line-height: 1.25;
 }
@@ -5424,6 +5299,19 @@ body.profile-importing #bootLoading {
   transition:
     border-color 0.15s ease,
     background-color 0.15s ease;
+}
+
+/* Size the selected platform label in its own language; keep collections unchanged. */
+#dashboardHeader .dashboard-platform-control {
+  flex: 0 1 auto;
+  max-width: 100%;
+}
+
+#dashboardHeader .dashboard-platform-control #dashboardPlatformFilter {
+  field-sizing: content;
+  width: auto;
+  min-width: min(160px, 100%);
+  max-width: min(360px, 100%);
 }
 
 #dashboardHeader .dashboard-platform-control #dashboardPlatformFilter:hover,
@@ -5808,7 +5696,8 @@ body.profile-importing #bootLoading {
   gap: 12px;
 }
 
-/* Card */
+/* Card. Request compositor promotion only in the active 3D hover rule below;
+   permanent layers for every full-resolution thumbnail burden large libraries. */
 .dash-card {
   position: relative;
   background: var(--app-card-bg);
@@ -5824,9 +5713,6 @@ body.profile-importing #bootLoading {
     outline-color 0.12s ease;
   content-visibility: auto;
   contain-intrinsic-size: 240px 360px;
-  will-change: transform, opacity;
-  transform: translateZ(0);
-  backface-visibility: hidden;
   contain: paint;
 }
 
@@ -5834,6 +5720,11 @@ body.profile-importing #bootLoading {
   transform: translateY(-2px);
   outline: 2px solid rgba(255, 255, 255, 0.12);
   border-color: rgba(255, 255, 255, 0.06);
+}
+
+/* Visible artwork must paint when a hidden Dashboard or Library is reopened. */
+.dash-card[data-image-visible="true"] {
+  content-visibility: visible;
 }
 
 .dash-card.active {
@@ -5863,13 +5754,26 @@ body.profile-importing #bootLoading {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  :root[data-dashboard-3d="true"] #dashboardBody :is(.dash-card, .dashboard-collection-card) {
-    transition: transform var(--dash-3d-return, 200ms) ease-out, border-color 0.12s ease, outline-color 0.12s ease;
+  :root[data-dashboard-3d="true"]
+    #dashboardBody
+    :is(.dash-card, .dashboard-collection-card, .dashboard-library-card) {
+    transition:
+      transform var(--dash-3d-return, 200ms) ease-out,
+      border-color 0.12s ease,
+      outline-color 0.12s ease;
   }
-  :root[data-dashboard-3d="true"] #dashboardBody :is(.dash-card, .dashboard-collection-card).dash-card-3d-hover {
-    transform: perspective(var(--dash-3d-perspective, 900px)) translateY(calc(-1 * var(--dash-3d-lift, 2px)))
-      rotateX(var(--dash-tilt-x, 0deg)) rotateY(var(--dash-tilt-y, 0deg)) scale(var(--dash-3d-zoom, 1.02));
-    transition: transform var(--dash-3d-follow, 100ms) ease-out, border-color 0.12s ease, outline-color 0.12s ease;
+  :root[data-dashboard-3d="true"]
+    #dashboardBody
+    :is(.dash-card, .dashboard-collection-card, .dashboard-library-card).dash-card-3d-hover {
+    --dash-card-3d-transform: perspective(var(--dash-3d-perspective, 900px))
+      translateY(calc(-1 * var(--dash-3d-lift, 2px)))
+      rotateX(var(--dash-tilt-x, 0deg)) rotateY(var(--dash-tilt-y, 0deg))
+      scale(var(--dash-3d-zoom, 1.02));
+    transform: var(--dash-card-3d-transform);
+    transition:
+      transform var(--dash-3d-follow, 100ms) ease-out,
+      border-color 0.12s ease,
+      outline-color 0.12s ease;
     z-index: 1;
     will-change: transform;
   }
@@ -5880,12 +5784,31 @@ body.profile-importing #bootLoading {
   gap: 12px 18px;
   margin: 12px 0;
 }
-.dashboard-3d-controls[hidden] { display: none; }
-.dashboard-3d-control { min-width: 0; }
-.dashboard-3d-control > label { display: block; margin-bottom: 6px; }
-.dashboard-3d-control-inputs { display: grid; grid-template-columns: minmax(0, 1fr) 76px; gap: 10px; align-items: center; }
-.dashboard-3d-control-inputs input[type="number"] { width: 100%; min-width: 0; box-sizing: border-box; }
-#settings-dashboard3dReset { grid-column: 1 / -1; justify-self: start; }
+.dashboard-3d-controls[hidden] {
+  display: none;
+}
+.dashboard-3d-control {
+  min-width: 0;
+}
+.dashboard-3d-control > label {
+  display: block;
+  margin-bottom: 6px;
+}
+.dashboard-3d-control-inputs {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 76px;
+  gap: 10px;
+  align-items: center;
+}
+.dashboard-3d-control-inputs input[type="number"] {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+#settings-dashboard3dReset {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
 /* Thumb */
 .dash-thumb {
   width: 100%;
@@ -5893,9 +5816,6 @@ body.profile-importing #bootLoading {
   object-fit: cover;
   display: block;
   background: var(--app-image-bg);
-  transform: translateZ(0);
-  will-change: opacity, transform;
-  backface-visibility: hidden;
 }
 
 .dash-select-indicator {
@@ -6019,6 +5939,33 @@ body.profile-importing #bootLoading {
   opacity: 0.78;
 }
 
+.dash-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.dash-stat-achievements {
+  flex: 0 0 auto;
+}
+.dash-stat-duration {
+  justify-content: flex-end;
+}
+.dash-stat-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 15px;
+  width: 15px;
+  height: 15px;
+  font-size: 14px;
+}
+.dash-platform-logo svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  fill: currentColor;
+}
 .dash-stats-progress {
   flex: 0 0 auto;
 }
@@ -6110,8 +6057,8 @@ body.window-maximized .dashboard-collection-cards {
 
 /* Folders list */
 #foldersList {
-  /* max-height: 590px; */
-  /* overflow: auto !important; */
+  max-height: 600px;
+  overflow: auto !important;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -6133,7 +6080,7 @@ body.window-maximized .dashboard-collection-cards {
   justify-content: space-between;
   gap: 2px;
   padding: 4px 8px;
-  min-height: 20px;
+  /* min-height: 20px; */
   max-height: 30px;
   border: 1px solid var(--app-border-subtle);
   border-radius: var(--app-radius-md);
@@ -6735,7 +6682,7 @@ kbd {
 }
 
 :root {
-  --face-btn-size: 25px;
+  --face-btn-size: 28px;
 }
 
 .btn.xb-a,
@@ -6763,6 +6710,26 @@ kbd {
 .btn.ps-square,
 .btn.ps-triangle {
   font-size: 13px;
+}
+
+/* Keep documentation badges aligned when translated text wraps around them. */
+.documentation-shortcuts-content .ctl {
+  max-width: calc(100% - 12px);
+  flex-wrap: wrap;
+  row-gap: 4px;
+  vertical-align: middle;
+}
+
+.documentation-shortcuts-content .ctl > span:not(.btn) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.documentation-shortcuts-content .btn {
+  flex: 0 0 auto;
+  vertical-align: middle;
+  font-family: Arial, Helvetica, sans-serif;
+  letter-spacing: 0;
 }
 
 #blacklistConfigBtn {
@@ -7211,7 +7178,8 @@ kbd {
   text-overflow: ellipsis;
 }
 
-#editPlaytimeBtn {
+#editPlaytimeBtn,
+#editLastPlayedBtn {
   flex: none;
   width: 26px;
   height: 26px;
@@ -7220,7 +7188,8 @@ kbd {
   margin-bottom: 10px;
 }
 
-#editPlaytimeBtn:disabled {
+#editPlaytimeBtn:disabled,
+#editLastPlayedBtn:disabled {
   opacity: 0.45;
   cursor: default;
 }
@@ -7692,14 +7661,73 @@ html:not(.fa-ready) #mainScroll #toggleBtn::before {
 #mainScroll .ms-ach-title-row {
   display: flex;
   align-items: center;
+  gap: 16px;
   min-height: 38px;
   margin-bottom: 10px;
 }
 
+#mainScroll .ms-ach-title-row .ms-card-title-wrap,
+#mainScroll .ms-ach-title-row .ach-header-search {
+  min-width: 0;
+}
+
+#mainScroll .ms-ach-title-row .ms-card-title {
+  overflow-wrap: anywhere;
+}
+
+#mainScroll .ms-ach-title-row .ach-search-btn {
+  flex-shrink: 0;
+}
+
+#mainScroll .ms-ach-title-row .ach-search-input {
+  min-width: 0;
+}
+
 #mainScroll .ms-ach-card .ach-header {
   width: 100%;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
   margin: 0 0 10px;
   padding: 0;
+}
+
+#mainScroll .ms-ach-card .ach-header-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  gap: 8px;
+  min-width: 0;
+}
+
+#mainScroll .ms-ach-card .ach-toolbar-select {
+  width: 100%;
+  min-width: 0;
+  gap: 6px;
+}
+
+#mainScroll .ms-ach-card .ach-toolbar-select select {
+  flex: 1;
+  width: 0;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+
+#mainScroll .ms-ach-card .ach-header-actions {
+  margin: 0;
+  justify-content: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+#mainScroll .ms-ach-card .ach-header-actions button {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 36px;
+  height: auto;
+  padding: 8px 10px;
+  white-space: normal;
+  line-height: 18px;
 }
 
 #mainScroll .ms-ach-table-scroll {
@@ -7731,6 +7759,8 @@ html:not(.fa-ready) #mainScroll #toggleBtn::before {
 
 #mainScroll .ms-ach-card td.displayName {
   min-width: 0;
+  font-size: var(--achievement-text-size);
+  line-height: normal;
 }
 
 #mainScroll .ms-ach-card td.status,
@@ -8049,4 +8079,27 @@ html:not(.fa-ready) #mainScroll #toggleBtn::before {
 #settings-recordBackendSelect {
   width: 310px;
   max-width: 100%;
+}
+:root .platform-prefix-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-block: 8px;
+}
+:root .platform-prefix-row span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+:root .platform-prefix-row small {
+  max-width: 45%;
+  overflow-wrap: anywhere;
+  text-align: end;
+  opacity: 0.75;
+}
+[data-platform-hidden="true"] {
+  display: none !important;
+}
+.platform-record-library .settings-control:has(#settings-resetRecordFolderBtn) {
+  justify-content: flex-end;
 }

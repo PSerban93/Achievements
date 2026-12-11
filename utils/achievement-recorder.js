@@ -122,6 +122,10 @@ class AchievementRecorderController extends EventEmitter {
       ...(options.timings || {}),
     };
     this.spawnProcess = options.spawnProcess || spawn;
+    this.resolveHelper = options.resolveHelper || resolveAchievementRecorderHelper;
+    this.mapHelperArgs = options.mapHelperArgs || ((args) => args);
+    this.startTimeoutMs = Number(options.startTimeoutMs) || 15_000;
+    this.validateTrigger = options.validateTrigger;
     this.enabled = false;
     this.child = null;
     this.exitedChild = null;
@@ -283,7 +287,7 @@ class AchievementRecorderController extends EventEmitter {
     this.clearActivityWatchdog();
     this.nativeDrainUntil = 0;
 
-    const helper = resolveAchievementRecorderHelper({
+    const helper = this.resolveHelper({
       appDir: this.appDir,
       resourcesPath: this.resourcesPath,
     });
@@ -322,7 +326,7 @@ class AchievementRecorderController extends EventEmitter {
       String(this.timings.hdrToneMapping === true),
     ];
     if (this.monitorId && !this.monitorId.startsWith("electron:")) args.push("--monitor-id", this.monitorId);
-    const child = this.spawnProcess(helper, args, {
+    const child = this.spawnProcess(helper, this.mapHelperArgs(args), {
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -440,7 +444,7 @@ class AchievementRecorderController extends EventEmitter {
       try {
         child.kill();
       } catch {}
-    }, 15_000);
+    }, this.startTimeoutMs);
     this.startTimer.unref?.();
     return this.startPromise;
   }
@@ -599,6 +603,7 @@ class AchievementRecorderController extends EventEmitter {
       error.code = "recorder-disabled";
       throw error;
     }
+    if (this.validateTrigger && !this.validateTrigger(payload)) throw Object.assign(new Error("Recording session changed before accepting the trigger"),{code:"recorder-session-changed"});
     const outputPath = String(payload.outputPath || "").trim();
     if (!outputPath) {
       throw new TypeError("Achievement recorder output path is required");

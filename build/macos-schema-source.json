@@ -1,0 +1,7 @@
+{
+  "repository": "https://github.com/Detanup01/gbe_fork_tools.git",
+  "commit": "8e8fee5ed7fd2d231d42ab6ec6364e2f8c9bbb1c",
+  "directory": "generate_emu_config_old",
+  "steamDependency": "steam[client] @ git+https://github.com/detiam/steam_websocket@b8239912e6a190f490aede529c08b5049096bdc8",
+  "requirements": ["pyinstaller==6.22.3", "requests==2.34.2", "certifi==2026.10.23"]
+}

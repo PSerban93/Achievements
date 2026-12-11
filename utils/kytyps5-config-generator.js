@@ -276,6 +276,7 @@ function generateConfigFromKytyGame(gamePath, configsDir, options = {}) {
     created: !existing, configUpdated, schemaUpdated,
   });
   reportProgress("finalizing", 95);
+  require("./achievement-groups").notifyGenerated(configPath, { created: !existing, regenerated: schemaUpdated, bootMode: options.bootMode });
   return { ...payload, configPath, created: !existing, configUpdated, schemaUpdated,
     pending, previousConfig: existing?.data || null,
     retiredConfigs: retiredConfigs.map((entry) => ({ name: entry.name, appid: entry.data.appid })) };

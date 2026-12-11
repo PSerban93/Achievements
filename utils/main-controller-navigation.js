@@ -13,7 +13,9 @@
   function normalizeStandardGamepad(pad, slot = 0) {
     if (!pad || pad.connected === false || pad.mapping !== "standard" || !(pad.buttons?.length >= 4) || !(pad.axes?.length >= 2)) return null;
     return { key: identity(pad, slot), id: String(pad.id || "").slice(0, 200), index: Number.isInteger(pad.index) ? pad.index : slot,
-      mapping: "standard", buttons: pad.buttons, axes: [0, 1, 2, 3].map((i) => axis(pad.axes[i])) };
+      mapping: "standard", buttons: pad.buttons, axes: [0, 1, 2, 3].map((i) => axis(pad.axes[i])),
+      ...(pad.nativeTouchpad === true ? { nativeTouchpad: true,
+        ...(pad.nativeTouchpadKey ? { nativeTouchpadKey: pad.nativeTouchpadKey } : {}) } : {}) };
   }
 
   function isNeutral(pad) {

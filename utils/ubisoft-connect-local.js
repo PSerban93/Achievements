@@ -10,6 +10,7 @@ const {
 } = require("./achievement-rarity");
 const { createLogger } = require("./logger");
 const { normalizeProcessNameValue } = require("./process-name-utils");
+const { ubisoftSourceOptions } = require("./platform-source-paths");
 const uplayMappingStore = require("./uplay-mapping-store");
 
 let electronApp = null;
@@ -30,7 +31,7 @@ const defaultUplaySteamMapPath = path.join(
   "uplay-steam.json",
 );
 
-const DEFAULT_UBISOFT_CONFIGURATIONS_PATH = process.env.LOCALAPPDATA
+const DEFAULT_UBISOFT_CONFIGURATIONS_PATH = process.platform === "win32" && process.env.LOCALAPPDATA
   ? path.join(
       process.env.LOCALAPPDATA,
       "Ubisoft Game Launcher",
@@ -39,7 +40,7 @@ const DEFAULT_UBISOFT_CONFIGURATIONS_PATH = process.env.LOCALAPPDATA
       "configurations",
     )
   : "";
-const DEFAULT_UBISOFT_ACHIEVEMENTS_ROOT = process.env.ProgramData
+const DEFAULT_UBISOFT_ACHIEVEMENTS_ROOT = process.platform === "win32" && process.env.ProgramData
   ? path.join(
       process.env.ProgramData,
       "Ubisoft",
@@ -481,6 +482,7 @@ function listUbisoftOfficialSpoolEntries(rootPath, options = {}) {
 }
 
 function resolveUbisoftOfficialSpoolEntryForAppId(appid, options = {}) {
+  options = ubisoftSourceOptions(options, options.spoolFilePath || options.savePath);
   const target = String(appid || "").trim();
   if (!target) return null;
   const preferredUserId = String(options?.userId || options?.ubisoftUserId || "").trim();
@@ -504,6 +506,10 @@ function resolveUbisoftOfficialSpoolEntryForAppId(appid, options = {}) {
   const entries = listUbisoftOfficialSpoolEntries(roots);
   const matches = entries.filter((entry) => entry.appid === target);
   if (!matches.length) return null;
+  if (options.sourceContext) {
+    const selected = matches.filter(entry => !preferredUserId || entry.userId === preferredUserId);
+    return selected.length === 1 ? selected[0] : null;
+  }
   if (preferredUserId) {
     const preferred = matches.find((entry) => entry.userId === preferredUserId);
     if (preferred) return preferred;
@@ -512,6 +518,8 @@ function resolveUbisoftOfficialSpoolEntryForAppId(appid, options = {}) {
 }
 
 function resolveUbisoftOfficialSpoolFileForConfig(config = {}, options = {}) {
+  options = ubisoftSourceOptions({ ...options, winePrefix: config.wine_prefix || options.winePrefix,
+    spoolFilePath: config.ubisoft_spool_file || config.ubisoftSpoolFile || options.spoolFilePath }, config.save_path || config.ubisoft_spool_file);
   const appid = String(config?.appid || "").trim();
   if (!appid) return null;
 
@@ -544,6 +552,7 @@ function resolveUbisoftOfficialSpoolFileForConfig(config = {}, options = {}) {
   }
 
   return resolveUbisoftOfficialSpoolEntryForAppId(appid, {
+    ...options,
     userId:
       config?.ubisoft_user_id ||
       config?.ubisoftUserId ||
@@ -633,13 +642,14 @@ function readUbisoftConfigurationsIndex(configurationsPath = DEFAULT_UBISOFT_CON
 }
 
 function resolveUbisoftAchievementsArchiveForAppId(appid, options = {}) {
+  options = ubisoftSourceOptions(options);
   const safeAppId = String(appid || "").trim();
   if (!/^\d+$/.test(safeAppId)) {
     throw new Error("ubisoft-official:invalid-appid");
   }
 
   const achievementsRoot =
-    String(options?.achievementsRoot || DEFAULT_UBISOFT_ACHIEVEMENTS_ROOT).trim();
+    String(options?.achievementsRoot || (!options.sourceContext ? DEFAULT_UBISOFT_ACHIEVEMENTS_ROOT : "")).trim();
   if (!achievementsRoot || !fs.existsSync(achievementsRoot)) {
     throw new Error("ubisoft-official:achievements-cache-missing");
   }
@@ -659,7 +669,7 @@ function resolveUbisoftAchievementsArchiveForAppId(appid, options = {}) {
   }
 
   const blocks = readUbisoftConfigurationsIndex(
-    options?.configurationsPath || DEFAULT_UBISOFT_CONFIGURATIONS_PATH,
+    options?.configurationsPath || (!options.sourceContext ? DEFAULT_UBISOFT_CONFIGURATIONS_PATH : ""),
   );
 
   let best = null;

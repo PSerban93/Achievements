@@ -5,9 +5,9 @@
 // not seek, pause or otherwise alter the preset's animations.
 function installNotificationScreenshotReadiness(options = {}) {
   window.__achievementsScreenshotReadiness?.dispose();
-  const startedAt = performance.now();
+  let startedAt = performance.now(), running = false;
   const duration = Math.max(500, Number(options.durationMs) || 5000);
-  const deadline = startedAt + duration;
+  let deadline = startedAt + duration;
   let timer = null;
   let disposed = false;
   let reported = false;
@@ -253,10 +253,15 @@ function installNotificationScreenshotReadiness(options = {}) {
     timer = setTimeout(() => requestAnimationFrame(tick), 30);
   }
 
-  const controller = { check: sample, assetReady() { assetSignal = true; },
-    dispose() { disposed = true; clearTimeout(timer); } };
+  function start() {
+    if (running || disposed) return;
+    running = true; startedAt = performance.now(); deadline = startedAt + duration;
+    requestAnimationFrame(tick);
+  }
+  const controller = { check: sample, start, assetReady() { assetSignal = true; },
+    dispose() { disposed = true; clearTimeout(timer); document.removeEventListener("achievements-notification-started", start); } };
   window.__achievementsScreenshotReadiness = controller;
-  requestAnimationFrame(tick);
+  if (options.waitForStart) document.addEventListener("achievements-notification-started", start, { once: true }); else start();
   return true;
 }
 

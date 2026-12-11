@@ -27,7 +27,50 @@
     ["dashboardRecentUnlocksLimit", "recentUnlocks", "Recent unlocks", 5, 1, Number.MAX_SAFE_INTEGER, 1, ""],
     ["dashboardAlmostCompletedLimit", "almostComplete", "Almost completed", 5, 1, Number.MAX_SAFE_INTEGER, 1, ""],
   ];
-  const defaults = Object.freeze({ ...Object.fromEntries([...flags, ...numbers, ...sectionNumbers].map(([key, , , value]) => [key, value])), dashboardCollapsedSections: [], dashboardPreviewSize: {} });
+  const presentationLayouts = ["classic", "ps5-home", "ps5-cinematic"];
+  const presentationDefaults = Object.freeze({
+    "ps5-home": Object.freeze({ cardWidth: 154, spacing: 18, detailsTop: 5, detailsTopUnit: "percent", backgroundOpacity: 70, selectedScale: 106, animations: true }),
+    "ps5-cinematic": Object.freeze({ cardWidth: 170, spacing: 22, detailsTop: 8, detailsTopUnit: "percent", backgroundOpacity: 80, selectedScale: 106, animations: true }),
+  });
+  const defaults = Object.freeze({ ...Object.fromEntries([...flags, ...numbers, ...sectionNumbers].map(([key, , , value]) => [key, value])), dashboardGameLimit: 0, dashboardCollapsedSections: [], dashboardPreviewSize: {}, dashboardPS5CardLayout: "portrait", dashboardPS5Cards: true, dashboardSeparateLibraryCardLayout: false, dashboardLibraryCardLayout: null, dashboardPresentationLayout: "classic", dashboardPS5Position: "home", dashboardPresentationOptions: presentationDefaults });
+  function normalizeCardLayouts(prefs = {}) {
+    const normalizeLayout = value => value === "landscape" ? "landscape" : "portrait";
+    return {
+      dashboardCardLayout: normalizeLayout(prefs.dashboardCardLayout),
+      dashboardPS5CardLayout: normalizeLayout(prefs.dashboardPS5CardLayout),
+      dashboardSeparateLibraryCardLayout: prefs.dashboardSeparateLibraryCardLayout === true,
+      dashboardLibraryCardLayout: normalizeLayout(["portrait", "landscape"].includes(prefs.dashboardLibraryCardLayout) ? prefs.dashboardLibraryCardLayout : prefs.dashboardCardLayout),
+    };
+  }
+  function cardLayoutKey(prefs, { presentationLayout = prefs.dashboardPresentationLayout, library = false } = {}) {
+    if (!String(presentationLayout || "").startsWith("ps5-")) return "dashboardCardLayout";
+    return library && prefs.dashboardSeparateLibraryCardLayout === true ? "dashboardLibraryCardLayout" : "dashboardPS5CardLayout";
+  }
+  function normalizeGameLimit(value) { return typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.floor(value))) : 0; }
+  function normalizePresentationLayout(value) { return presentationLayouts.includes(value) ? value : "classic"; }
+  function normalizePS5Position(value, layout) {
+    if (layout === "ps5-cinematic") return "cinematic";
+    if (layout === "ps5-home") return "home";
+    return value === "cinematic" ? "cinematic" : "home";
+  }
+  function normalizePresentationOptions(value) {
+    const result = {};
+    for (const [layout, fallback] of Object.entries(presentationDefaults)) {
+      const source = value?.[layout] || {};
+      const number = (key, min, max) => typeof source[key] === "number" && Number.isFinite(source[key])
+        ? Math.round(Math.max(min, Math.min(max, source[key]))) : fallback[key];
+      // Older layouts stored a 0..600 px offset. Convert it once to the
+      // percentage of a 600 px reference viewport; never reinterpret it later.
+      const detailsTop = typeof source.detailsTop === "number" && Number.isFinite(source.detailsTop)
+        ? source.detailsTopUnit === "percent" ? number("detailsTop", 0, 100) : Math.round(Math.max(0, Math.min(600, source.detailsTop)) / 6)
+        : fallback.detailsTop;
+      result[layout] = { cardWidth: number("cardWidth", 120, 320), spacing: number("spacing", 8, 40),
+        detailsTop, detailsTopUnit: "percent", backgroundOpacity: number("backgroundOpacity", 20, 100),
+        selectedScale: number("selectedScale", 100, 112),
+        animations: typeof source.animations === "boolean" ? source.animations : fallback.animations };
+    }
+    return result;
+  }
   function normalizePreviewSize(value) {
     const result = {};
     for (const mode of ["compact", "expanded"]) {
@@ -39,6 +82,9 @@
   }
   function normalize(prefs = {}) {
     const result = {};
+    result.dashboardGameLimit = normalizeGameLimit(prefs.dashboardGameLimit);
+    Object.assign(result, normalizeCardLayouts(prefs));
+    result.dashboardPS5Cards = typeof prefs.dashboardPS5Cards === "boolean" ? prefs.dashboardPS5Cards : defaults.dashboardPS5Cards;
     for (const [key, , , value] of flags) result[key] = typeof prefs[key] === "boolean" ? prefs[key] : value;
     for (const [key, , , value, min, max, step] of [...numbers, ...sectionNumbers]) {
       const raw = prefs[key], n = typeof raw === "number" && Number.isFinite(raw) ? raw : value;
@@ -49,7 +95,11 @@
     result.dashboardCollapsedSections = Array.isArray(prefs.dashboardCollapsedSections)
       ? [...new Set(prefs.dashboardCollapsedSections.filter(key => ["lastPlayed", "almostComplete", "recentUnlocks"].includes(key)))] : [];
     result.dashboardPreviewSize = normalizePreviewSize(prefs.dashboardPreviewSize);
+    result.dashboardPresentationLayout = normalizePresentationLayout(prefs.dashboardPresentationLayout);
+    result.dashboardPS5Position = normalizePS5Position(prefs.dashboardPS5Position, result.dashboardPresentationLayout);
+    result.dashboardPresentationOptions = normalizePresentationOptions(prefs.dashboardPresentationOptions);
     return result;
   }
-  return { flags, numbers, sectionNumbers, defaults, normalize, normalizePreviewSize };
+  return { flags, numbers, sectionNumbers, defaults, normalize, normalizePreviewSize, normalizeCardLayouts, cardLayoutKey,
+    presentationLayouts, presentationDefaults, normalizePresentationLayout, normalizePS5Position, normalizePresentationOptions, normalizeGameLimit };
 });

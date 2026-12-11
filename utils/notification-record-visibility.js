@@ -8,7 +8,7 @@ function installNotificationRecordVisibility(options={}) {
   const normalize=s=>String(s||"").replace(/\s+/g," ").trim().toLowerCase();
   const wanted=normalize(options.displayName);
   const selectors="[data-notification-content='title'],.title-inner,.achievement-title,#title,.title,.notification-title,.ach-title,.achievement-name";
-  const started=performance.now(),deadline=started+Math.max(1000,Number(options.durationMs)||8000);
+  let started=performance.now(),deadline=started+Math.max(1000,Number(options.durationMs)||8000),running=false;
   let timer=null,disposed=false,reported=false,paintedFrames=0;
   function visibleWidth(rect,element) {
     let left=Math.max(0,rect.left),right=Math.min(document.documentElement.clientWidth,rect.right),top=Math.max(0,rect.top),bottom=Math.min(document.documentElement.clientHeight,rect.bottom),opacity=1;
@@ -65,13 +65,19 @@ function installNotificationRecordVisibility(options={}) {
   function tick() {
     if(disposed || reported)return;
     const sample=check();paintedFrames=sample.ready ? paintedFrames+1 : 0;
-    if(paintedFrames>=2){reported=true;window.api?.notificationRecordVisible?.(sample);return;}
+    if(paintedFrames>=2){
+      reported=true;
+      if(options.lifecycleToken)window.api?.notificationContentVisible?.({...sample,token:options.lifecycleToken});
+      if(options.recordRequested!==false)window.api?.notificationRecordVisible?.(sample);
+      return;
+    }
     if(performance.now()>=deadline){reported=true;return;}
     timer=setTimeout(()=>requestAnimationFrame(tick),30);
   }
-  const controller={check,dispose(){disposed=true;clearTimeout(timer);}};
+  function start(){if(running||disposed)return;running=true;started=performance.now();deadline=started+Math.max(1000,Number(options.durationMs)||8000);requestAnimationFrame(tick);}
+  const controller={check,start,dispose(){disposed=true;clearTimeout(timer);document.removeEventListener("achievements-notification-started",start);}};
   window.__achievementsRecordVisibility=controller;
-  requestAnimationFrame(tick);
+  if(options.waitForStart)document.addEventListener("achievements-notification-started",start,{once:true});else start();
   return true;
 }
 module.exports={installNotificationRecordVisibility};

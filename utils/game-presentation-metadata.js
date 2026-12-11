@@ -1,4 +1,5 @@
 "use strict";
+const { integrationPlatform } = require("./config-platform-groups");
 
 // Optional presentation data only. Never a source for achievement state,
 // platform identity, executable selection or account credentials.
@@ -148,7 +149,7 @@ function storeNormalized(options) {
 }
 function readJson(file) { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return null; } }
 function read({ userDataDir, config, language = "english" }) {
-  const platform = String(config.platform || "steam").toLowerCase(), appid = String(config.appid || "");
+  const platform = integrationPlatform(config), appid = String(config.appid || "");
   const steamId = ["steam", "steam-official", "markerpatch", "madnesspatch"].includes(platform) ? appid
     : String(config.steamAppId || config.steam_appid || config.steam_app_id || "");
   const lang = safeId(language.toLowerCase()) || "english";

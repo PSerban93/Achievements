@@ -5,13 +5,17 @@ const path = require("path");
 const { parentPort } = require("node:worker_threads");
 const state = require("./x360-recomp-state");
 const { readProgressCandidate, discoverGames, inside, localProfile } = require("./x360-recomp-discovery");
+const cogbox = require("./x360-recomp-cogbox");
+const evac = require("./x360-recomp-evac");
+const association = require("./x360-recomp-association");
 
 parentPort.on("message", async ({ requestId, file, explicit, implicitOwner, root, configs, blockedPaths, skipExisting }) => {
   try {
     if (root) {
+      const collections = new Set(skipExisting ? configs.filter(config => cogbox.ownsConfig(config) || evac.ownsConfig(config) || association.isSplitConfig(config)) : []);
       const discovery = await discoverGames(root, { ...explicit, existingConfigs: configs,
         isBlocked: (candidate) => blockedPaths.some((blocked) => inside(blocked, candidate)) || configs.some((config) =>
-          skipExisting && inside(root, config.x360_recomp_install_root) && !state.samePath(root, config.x360_recomp_install_root) &&
+          skipExisting && !collections.has(config) && inside(root, config.x360_recomp_install_root) && !state.samePath(root, config.x360_recomp_install_root) &&
             inside(config.x360_recomp_install_root, candidate) ||
           !inside(root, config.x360_recomp_install_root) && Object.values(config.x360_recomp_progress || {}).some((entry) =>
             state.hasConfirmedProgress({ x360_recomp_progress: { entry } }) && state.samePath(entry.file, candidate))) });

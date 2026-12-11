@@ -73,6 +73,26 @@
     return isPlatinum !== true && (trophyModeEnabled === true || isRare === true);
   }
 
+  // Shared by the main table and overlay. Labels remain available to assistive
+  // technology and on hover without taking space beside the rarity percentage.
+  function renderTierRarity(container, { tier, label, rarityText = "" } = {}) {
+    if (!container || !["gold", "silver", "bronze", "platinum"].includes(tier)) return;
+    const doc = container.ownerDocument;
+    const icon = doc.createElement("img");
+    icon.className = "trophy-mode-icon trophy-grade-icon";
+    icon.dataset.trophyIconTier = tier;
+    icon.src = `assets/icons/trophies/${tier}.png`;
+    icon.alt = label || tier;
+    icon.title = label || tier;
+    icon.draggable = false;
+    container.classList.add("trophy-mode-rarity");
+    container.replaceChildren(icon);
+    const percent = doc.createElement("span");
+    percent.className = "trophy-mode-percent";
+    percent.textContent = rarityText;
+    container.appendChild(percent);
+  }
+
   function getRareTestRarityTiers(preferences = {}) {
     const { trophyModeEnabled = false } = preferences;
     const { trophyModeGoldThreshold: gold, trophyModeSilverThreshold: silver } =
@@ -98,5 +118,6 @@
     resolveTrophyModeTier,
     shouldUseRareNotificationProfile,
     getRareTestRarityTiers,
+    renderTierRarity,
   };
 });

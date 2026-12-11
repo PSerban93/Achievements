@@ -118,6 +118,28 @@ function watchConfig(config, callbacks = {}) {
       group.stopSettingsTimer = () => clearTimeout(settingsTimer);
     }
     group.enqueue = enqueue;
+    if (config.ps4_recomp_port === "evac") {
+      const profilesRoot = path.join(config.ps4_recomp_install_root, "user-data", config.ps4_recomp_evac_game_id);
+      let anchor = profilesRoot;
+      while (!fs.existsSync(anchor) && path.dirname(anchor) !== anchor) anchor = path.dirname(anchor);
+      let profileTimer;
+      const watcher = chokidar.watch(anchor, { ignoreInitial: true, followSymlinks: false,
+        depth: path.relative(anchor, profilesRoot).split(path.sep).filter(Boolean).length + 1,
+        ignored: (candidate, stat) => stat?.isSymbolicLink() || stat?.isFile() ||
+          !(state.inside(candidate, profilesRoot) || state.samePath(path.dirname(candidate), profilesRoot)),
+      });
+      watcher.on("addDir", directory => {
+        if (group.closed || !state.samePath(path.dirname(directory), profilesRoot) || !require("./evac-installation").token(path.basename(directory))) return;
+        clearTimeout(profileTimer);
+        profileTimer = setTimeout(() => {
+          const client = [...group.clients].find(entry => !entry.closed);
+          Promise.resolve(client?.callbacks.onSettingsChange?.()).catch(error => client?.callbacks.onError?.(error.message));
+        }, 400);
+      }).on("error", error => { for (const client of group.clients) client.callbacks.onError?.(error.message); });
+      group.watchers.push(watcher);
+      const stopSettingsTimer = group.stopSettingsTimer;
+      group.stopSettingsTimer = () => { stopSettingsTimer?.(); clearTimeout(profileTimer); };
+    }
   }
   config.__ps4RecompClosed = false;
   const releaseSource = state.observeSource(config);

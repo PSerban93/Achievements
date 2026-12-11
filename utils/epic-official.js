@@ -4,6 +4,7 @@ const crypto = require("crypto");
 const axios = require("axios");
 const { createLogger } = require("./logger");
 const { writeJsonAtomicSync } = require("./atomic-json-store");
+const { localizeEpicOfficialSchema, mergeEpicOfficialText } = require("./epic-official-localization");
 const {
   RARITY_SOURCES,
   normalizeRarityPercent,
@@ -17,7 +18,7 @@ const {
   inferOfficialPlatformFromMarkers,
   normalizePlatform,
 } = require("./config-platform-migrator");
-const { resolveEpicLocalInstallation } = require("./epic-local-installations");
+const { resolveEpicLocalInstallationAsync: resolveEpicLocalInstallation } = require("./epic-local-installations");
 const {
   normalizeRows,
   fetchEpicAchievementSchemaBySandbox,
@@ -760,6 +761,7 @@ function buildEpicOfficialManagedConfig(existingConfig = {}, nextConfig = {}) {
     process_name: String(
       nextConfig?.process_name || existingConfig?.process_name || "",
     ).trim(),
+    wine_prefix: String(nextConfig?.wine_prefix || existingConfig?.wine_prefix || "").trim(),
   };
 }
 
@@ -789,7 +791,7 @@ function parseUnlockTime(value) {
   return Number.isFinite(epochMs) && epochMs > 0 ? epochMs : 0;
 }
 
-function parseEpicAchievement(entry) {
+function parseEpicAchievement(entry, localized = false) {
   const achievement = entry?.achievement || entry || {};
   const apiName = String(
     achievement?.name ||
@@ -805,7 +807,7 @@ function parseEpicAchievement(entry) {
       achievement?.unlockedDisplayName ||
       achievement?.lockedDisplayName ||
       achievement?.displayName ||
-      apiName,
+      (localized ? "" : apiName),
     description:
       achievement?.unlockedDescription ||
       achievement?.lockedDescription ||
@@ -924,6 +926,11 @@ async function fetchBestEpicSchema(appid, options = {}) {
     }
   }
 
+  // Schema generation always needs a genuine English baseline. Some products
+  // accept only the regional English alias; progress sync keeps its old path.
+  if (options.englishFallback === true) {
+    return fetchBestEpicSchema(appid, { ...options, locale: "en-US", englishFallback: false });
+  }
   if (lastError) throw lastError;
   throw new Error("epic-achievements-schema-empty");
 }
@@ -944,6 +951,17 @@ async function writeEpicOfficialSchema(
   fs.mkdirSync(imgDir, { recursive: true });
   const achievementsPath = path.join(destDir, "achievements.json");
   const sidecarExpectedPath = path.join(destDir, "achievementpercentages.json");
+  const translations = await localizeEpicOfficialSchema(schema, {
+    appid: safeAppId, schemaLanguages: options.schemaLanguages, timeoutMs,
+    parseAchievement: parseEpicAchievement,
+    fetchPublic: fetchEpicPublicProductAchievements,
+    fetchSandbox: fetchEpicAchievementSchemaBySandbox,
+    logger: epicOfficialLogger,
+  });
+  // Read after the network requests to retain translations written meanwhile.
+  const previousAchievements = readJsonIfExists(achievementsPath);
+  const previousById = new Map((Array.isArray(previousAchievements) ? previousAchievements : [])
+    .map(entry => [entry.name, entry]));
 
   const achievements = [];
   const rarityEntries = [];
@@ -970,12 +988,7 @@ async function writeEpicOfficialSchema(
     } catch {}
     achievements.push({
       hidden: parsed.hidden ? 1 : 0,
-      displayName: {
-        english: parsed.displayName || parsed.apiName,
-      },
-      description: {
-        english: parsed.description || "",
-      },
+      ...mergeEpicOfficialText(parsed, previousById.get(parsed.apiName), translations),
       icon: iconRel,
       icon_gray: iconGrayRel || iconRel,
       name: parsed.apiName,
@@ -989,17 +1002,12 @@ async function writeEpicOfficialSchema(
   }
 
   if (!achievements.length) throw new Error("epic-achievements-schema-empty");
-  const previousAchievements = readJsonIfExists(achievementsPath);
   const achievementsChanged = !jsonStableEqual(
     previousAchievements,
     achievements,
   );
   if (achievementsChanged) {
-    fs.writeFileSync(
-      achievementsPath,
-      JSON.stringify(achievements, null, 2),
-      "utf8",
-    );
+    writeJsonAtomicSync(achievementsPath, achievements);
   }
   const nextSidecar =
     rarityEntries.length > 0
@@ -1075,6 +1083,8 @@ async function ensureEpicOfficialSchema(appid, destDir, options = {}) {
   const schema = await fetchBestEpicSchema(safeAppId, {
     ...options,
     timeoutMs,
+    locale: "en",
+    englishFallback: true,
   });
   const result = await writeEpicOfficialSchema(safeAppId, destDir, schema, {
     ...options,
@@ -1348,18 +1358,19 @@ function extractCatalogCategories(catalogItem = {}) {
 function catalogItemLooksPlayable(catalogItem = null) {
   if (!catalogItem || typeof catalogItem !== "object") return true;
   const categories = extractCatalogCategories(catalogItem);
-  if (categories.length && !categories.includes("applications")) return false;
   if (
     categories.some((pathValue) =>
-      ["digitalextras", "plugins", "plugins/engine"].includes(pathValue),
+      /^(?:digitalextras|plugins)(?:\/|$)/.test(pathValue),
     )
   ) {
     return false;
   }
   const mainGameItem = catalogItem?.mainGameItem || catalogItem?.MainGameItem;
-  if (mainGameItem && !categories.includes("addons/launchable")) {
+  const launchableAddon = categories.includes("addons/launchable");
+  if (!launchableAddon && (mainGameItem || categories.some((value) => /^addons(?:\/|$)/.test(value)))) {
     return false;
   }
+  if (categories.length && !launchableAddon && !categories.some((value) => value === "applications" || /^games(?:\/|$)/.test(value))) return false;
   return true;
 }
 
@@ -1494,6 +1505,10 @@ async function importEpicOfficialLibrary(outputDir, options = {}) {
     epicOfficialLogger.warn("epic-official:import-library:entitlements-failed", {
       accountId: accountId || null,
       error: err?.message || String(err),
+      status: err?.status || null,
+      epicErrorCode: err?.epicErrorCode || null,
+      epicErrorMessage: err?.epicErrorMessage || null,
+      numericErrorCode: err?.numericErrorCode ?? null,
     });
     entitlements = [];
   }
@@ -1635,7 +1650,16 @@ async function importEpicOfficialLibrary(outputDir, options = {}) {
     return candidate;
   };
 
+  // Library entries for a base game and its extras often share a sandbox.
+  // Keep their schema/config work ordered while importing other games in parallel.
+  const pendingNamespaces = new Map();
   const processAsset = async (asset, index) => {
+    const queueKey = asset.namespace.toLowerCase();
+    const previousJob = pendingNamespaces.get(queueKey);
+    let releaseNamespace;
+    const currentJob = new Promise((resolve) => { releaseNamespace = resolve; });
+    pendingNamespaces.set(queueKey, currentJob);
+    if (previousJob) await previousJob;
     const detail = asset.title || asset.appName || asset.namespace;
     try {
       const existingBeforeSchema = getExistingForAsset(asset, {
@@ -1669,6 +1693,40 @@ async function importEpicOfficialLibrary(outputDir, options = {}) {
         );
         return;
       }
+      // Validate the catalog even when a config/schema already exists. A DLC
+      // must not update the base game's launch identity or artwork on reimport.
+      let catalogItem = null;
+      if (asset.catalogItemId) {
+        try {
+          const catalog = await withEpicImportRetry(
+            () => fetchEpicCatalogItem(asset.namespace, asset.catalogItemId, {
+              accessToken: token?.access_token,
+              tokenType: token?.token_type || "bearer",
+              timeoutMs,
+            }),
+            { attempts: 2, baseDelayMs: 1500 },
+          );
+          catalogItem = catalog?.item || null;
+        } catch (error) {
+          epicOfficialLogger.warn("epic-official:catalog-item-fetch-failed", {
+            namespace: asset.namespace || null,
+            catalogItemId: asset.catalogItemId,
+            error: error?.message || String(error),
+          });
+        }
+      }
+      if (!catalogItemLooksPlayable(catalogItem)) {
+        skipped += 1;
+        const sample = {
+          namespace: asset.namespace || "",
+          catalogItemId: asset.catalogItemId || "",
+          title: resolveCatalogTitle(catalogItem, detail),
+        };
+        if (playableSkipSamples.length < 10) playableSkipSamples.push(sample);
+        epicOfficialLogger.info("epic-official:import-library:skip-non-playable", sample);
+        return;
+      }
+      const catalogStoreSlug = extractEpicStoreSlugFromCatalogItem(catalogItem);
       const existingSchema = resolveExistingEpicOfficialSchema(
         existingBeforeSchema,
         schemaRoot,
@@ -1685,41 +1743,17 @@ async function importEpicOfficialLibrary(outputDir, options = {}) {
         const displayName =
           previous.displayName ||
           `${sanitizeConfigFileName(asset.title || asset.appName)} (Epic Official)`;
-        const localInstall = resolveEpicLocalInstallation({
+        const localInstall = await resolveEpicLocalInstallation({
           namespace: asset.namespace,
           catalogItemId: asset.catalogItemId,
           appName: asset.appName,
+          wine_prefix: previous.wine_prefix,
+          save_path: previous.save_path,
         });
         const imageState = getEpicOfficialStoreImageState(
           options?.userDataDir,
           productId,
         );
-        let catalogItem = null;
-        let catalogStoreSlug = "";
-        if (
-          asset.catalogItemId &&
-          (!imageState.complete || !previous.epic_store_slug)
-        ) {
-          try {
-            const catalog = await withEpicImportRetry(
-              () =>
-                fetchEpicCatalogItem(asset.namespace, asset.catalogItemId, {
-                  accessToken: token?.access_token,
-                  tokenType: token?.token_type || "bearer",
-                  timeoutMs,
-                }),
-              { attempts: 2, baseDelayMs: 1500 },
-            );
-            catalogItem = catalog?.item || null;
-            catalogStoreSlug = extractEpicStoreSlugFromCatalogItem(catalogItem);
-          } catch (error) {
-            epicOfficialLogger.warn("epic-official:catalog-item-fetch-failed", {
-              namespace: asset.namespace || null,
-              catalogItemId: asset.catalogItemId,
-              error: error?.message || String(error),
-            });
-          }
-        }
         let storeImages = {
           slug: previous.epic_store_slug || catalogStoreSlug || "",
           portraitSaved: imageState.portraitExists,
@@ -1763,6 +1797,7 @@ async function importEpicOfficialLibrary(outputDir, options = {}) {
             existingSchema.schemaDir ||
             path.dirname(existingSchema.achievementsPath),
           save_path: previous.save_path || localInstall?.installLocation || "",
+          ...(!previous.wine_prefix && localInstall?.wine_prefix ? { wine_prefix: localInstall.wine_prefix } : {}),
           executable: previous.executable || localInstall?.executablePath || "",
           arguments:
             previous.arguments || localInstall?.additionalCommandArgs || "",
@@ -1837,43 +1872,9 @@ async function importEpicOfficialLibrary(outputDir, options = {}) {
         return;
       }
 
-      let catalogItem = null;
-      let catalogPlayable = true;
-      if (asset.catalogItemId) {
-        try {
-          const catalog = await withEpicImportRetry(
-            () =>
-              fetchEpicCatalogItem(asset.namespace, asset.catalogItemId, {
-                accessToken: token?.access_token,
-                tokenType: token?.token_type || "bearer",
-                timeoutMs,
-              }),
-            { attempts: 2, baseDelayMs: 1500 },
-          );
-          catalogItem = catalog.item || null;
-        } catch (error) {
-          epicOfficialLogger.warn("epic-official:catalog-item-fetch-failed", {
-            namespace: asset.namespace || null,
-            catalogItemId: asset.catalogItemId,
-            error: error?.message || String(error),
-          });
-        }
-      }
-      catalogPlayable = catalogItemLooksPlayable(catalogItem);
-      if (!catalogPlayable) {
-        if (playableSkipSamples.length < 10) {
-          playableSkipSamples.push({
-            namespace: asset.namespace || "",
-            catalogItemId: asset.catalogItemId || "",
-            title: asset.title || asset.appName || "",
-          });
-        }
-      }
-
       const title = sanitizeConfigFileName(
         resolveCatalogTitle(catalogItem, asset.title || asset.appName),
       );
-      const catalogStoreSlug = extractEpicStoreSlugFromCatalogItem(catalogItem);
       let schema = null;
       try {
         schemaChecked += 1;
@@ -1885,16 +1886,15 @@ async function importEpicOfficialLibrary(outputDir, options = {}) {
                 productId: asset.productId || "",
                 sandboxId: asset.namespace,
                 timeoutMs,
-                locale: options?.locale || "en-US",
+                locale: "en",
+                englishFallback: true,
               },
             ),
           { attempts: 2, baseDelayMs: 2000 },
         );
       } catch (err) {
         const message = String(err?.message || err || "");
-        if (!catalogPlayable) {
-          skipped += 1;
-        } else if (isNoAchievementsSchemaError(err)) {
+        if (isNoAchievementsSchemaError(err)) {
           withoutAchievements += 1;
           if (rememberEpicOfficialNoAchievements(importMeta, asset, message)) {
             importMetaChanged = true;
@@ -1962,8 +1962,23 @@ async function importEpicOfficialLibrary(outputDir, options = {}) {
           productId,
           sandboxId: schema.sandboxId || asset.namespace,
         },
-        { timeoutMs, userDataDir, epic_store_slug: catalogStoreSlug, epic_namespace: asset.namespace },
+        { timeoutMs, userDataDir: options?.userDataDir, epic_store_slug: catalogStoreSlug, epic_namespace: asset.namespace,
+          schemaLanguages: options.schemaLanguages },
       );
+      const launchConfig = (
+        configIndex.byProductId.get(productId) ||
+        configIndex.byNamespace.get(asset.namespace) ||
+        null
+      )?.config || {};
+      const localInstall = await resolveEpicLocalInstallation({
+        namespace: asset.namespace,
+        catalogItemId: asset.catalogItemId,
+        appName: asset.appName,
+        wine_prefix: launchConfig.wine_prefix,
+        save_path: launchConfig.save_path,
+      });
+      // Recheck after all awaits: another sandbox may resolve to this same
+      // Product ID. Selecting the path and committing the index stay synchronous.
       const existing =
         configIndex.byProductId.get(productId) ||
         configIndex.byNamespace.get(asset.namespace) ||
@@ -1971,11 +1986,6 @@ async function importEpicOfficialLibrary(outputDir, options = {}) {
       const displayName = `${title} (Epic Official)`;
       const filePath = reserveConfigPath(displayName, existing?.filePath || "");
       const previous = existing?.config || {};
-      const localInstall = resolveEpicLocalInstallation({
-        namespace: asset.namespace,
-        catalogItemId: asset.catalogItemId,
-        appName: asset.appName,
-      });
       const nextConfig = {
         ...previous,
         name: previous.name || path.basename(filePath, ".json"),
@@ -1991,6 +2001,7 @@ async function importEpicOfficialLibrary(outputDir, options = {}) {
         epic_store_slug: storeImages?.slug || previous.epic_store_slug || "",
         config_path: schemaResult.dir,
         save_path: previous.save_path || localInstall?.installLocation || "",
+        ...(!previous.wine_prefix && localInstall?.wine_prefix ? { wine_prefix: localInstall.wine_prefix } : {}),
         executable: previous.executable || localInstall?.executablePath || "",
         arguments:
           previous.arguments || localInstall?.additionalCommandArgs || "",
@@ -2029,6 +2040,7 @@ async function importEpicOfficialLibrary(outputDir, options = {}) {
       };
       configIndex.byProductId.set(productId, info);
       configIndex.byNamespace.set(asset.namespace, info);
+      require("./achievement-groups").notifyGenerated(filePath, { created: !existing, regenerated: schemaResult.changed === true || options.force === true, bootMode: options.bootMode });
       processed += 1;
       if (existing) {
         updated += 1;
@@ -2049,6 +2061,8 @@ async function importEpicOfficialLibrary(outputDir, options = {}) {
         achievementsCount: schemaResult.achievementsCount || 0,
       });
     } finally {
+      releaseNamespace();
+      if (pendingNamespaces.get(queueKey) === currentJob) pendingNamespaces.delete(queueKey);
       completed += 1;
       const basePercent =
         8 + Math.round((completed / Math.max(assets.length, 1)) * 82);

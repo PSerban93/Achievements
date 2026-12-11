@@ -14,6 +14,7 @@ function runSchtasks(args) {
 }
 
 async function hasStartupTask() {
+  if (process.platform !== "win32") return require("./native-startup").hasStartupTask();
   try {
     await runSchtasks(["/Query", "/TN", TASK_NAME]);
     return true;
@@ -23,6 +24,7 @@ async function hasStartupTask() {
 }
 
 async function createStartupTask(commandLine) {
+  if (process.platform !== "win32") return require("./native-startup").createStartupTask(commandLine);
   await runSchtasks([
     "/Create",
     "/TN",
@@ -38,6 +40,7 @@ async function createStartupTask(commandLine) {
 }
 
 async function deleteStartupTask() {
+  if (process.platform !== "win32") return require("./native-startup").deleteStartupTask();
   await runSchtasks(["/Delete", "/TN", TASK_NAME, "/F"]);
 }
 

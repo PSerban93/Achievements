@@ -2,6 +2,7 @@
 name = "achievements-recorder"
 version = "1.0.0"
 edition = "2024"
+rust-version = "1.95"
 license = "MIT"
 publish = false
 
@@ -23,6 +24,7 @@ windows = { version = "0.62.2", features = [
   "Win32_Graphics_Direct3D11",
   "Win32_Graphics_Dxgi",
   "Win32_Graphics_Dxgi_Common",
+  "Win32_Graphics_Gdi",
   "Win32_Media_Audio",
   "Win32_Media_MediaFoundation",
   "Win32_Security",

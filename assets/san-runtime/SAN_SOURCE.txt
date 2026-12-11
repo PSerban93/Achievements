@@ -1,3 +1,9 @@
 SAN runtime assets vendored from SteamAchievementNotifier/SteamAchievementNotifier.
 Source: https://github.com/SteamAchievementNotifier/SteamAchievementNotifier
 Fetched paths: notify/**, img/**, fonts/**, icon/lock.svg, dist/app/global.css
+
+notify/compat/xbox-series-x contains the Xbox Series X stylesheet changes and
+laurel artwork supplied in SAN_XboxSeriesX_Patcher.san. Its rules are loaded
+only for recognised original themes (authored identity plus SHA-256 of the
+referenced logo), or an explicitly packaged custom runtime. The stock Xbox One
+stylesheet is unchanged. No installer or theme-supplied scripts are executed.

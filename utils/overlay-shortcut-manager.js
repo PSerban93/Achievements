@@ -69,6 +69,11 @@ const DEFAULT_KEY_ALIASES = new Map([
   ["prtscr", "PrintScreen"],
   ["numlock", "NumLock"],
   ["scrolllock", "ScrollLock"],
+  ["numadd", "NumpadAdd"],
+  ["numsub", "NumpadSubtract"],
+  ["nummult", "NumpadMultiply"],
+  ["numdiv", "NumpadDivide"],
+  ["numdec", "NumpadDecimal"],
   ["!", "1"],
   ["@", "2"],
   ["#", "3"],
@@ -83,6 +88,9 @@ const DEFAULT_KEY_ALIASES = new Map([
 
 function normalizeShortcutAccelerator(shortcut, { allowSingle = false } = {}) {
   if (!shortcut || typeof shortcut !== "string") return null;
+  // Electron rejects non-ASCII accelerators before registration. Old localized
+  // bindings must be recorded again; their physical key cannot be inferred.
+  if (process.platform === "linux" && /[^\x20-\x7e]/.test(shortcut)) return null;
 
   const parts = shortcut
     .trim()
@@ -188,6 +196,15 @@ function resolveShortcutKeyToken(token, keyMap) {
       ) {
         alternateKeycodes.push(Number(keyMap.NumpadDecimal));
       }
+      // libuiohook reports separate navigation codes for NumLock-off keys.
+      const numpadNavigation = {
+        Numpad0: "NumpadInsert", Numpad1: "NumpadEnd", Numpad2: "NumpadArrowDown",
+        Numpad3: "NumpadPageDown", Numpad4: "NumpadArrowLeft", Numpad6: "NumpadArrowRight",
+        Numpad7: "NumpadHome", Numpad8: "NumpadArrowUp", Numpad9: "NumpadPageUp",
+        NumpadDecimal: "NumpadDelete", Enter: "NumpadEnter",
+      };
+      const alternate = numpadNavigation[candidate];
+      if (alternate && Number.isFinite(Number(keyMap[alternate]))) alternateKeycodes.push(Number(keyMap[alternate]));
       return {
         keyName: candidate,
         keycode: keyMap[candidate],

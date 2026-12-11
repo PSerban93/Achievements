@@ -144,14 +144,15 @@ function resolveContract(root, data = cached(root), env = process.env) {
     if (!inside(root, item.executable) || !regular(item.executable)) return null;
     const settings = item.settings.map((node) => evaluate(node, item.executable)).filter((v) => typeof v === "string" && path.isAbsolute(v));
     const userRoots = [...new Set(item.users.map((node) => evaluate(node, item.executable)).filter((v) => typeof v === "string" && v).map((v) => path.resolve(root, v)))];
-    if (userRoots.length !== 1) throw new Error("Compiled PS4 launchers disagree about the user directory");
+    if (userRoots.length !== 1 && !(item.literalPackage && !userRoots.length)) throw new Error("Compiled PS4 launchers disagree about the user directory");
     const logs = item.logs.map((node) => logParent(node, item.executable));
     const runtime = item.runtime.map((node) => evaluate(node, item.executable)).filter((v) => typeof v === "string" && path.isAbsolute(v) && inside(root, v) && regular(v));
     return { executable: item.executable, settings, userRoot: userRoots[0], logFiles: logs.map((v) => v.file).filter(Boolean),
-      logDirectories: [...new Set(logs.map((v) => v.directory).filter(narrow))], runtime };
+      logDirectories: [...new Set(logs.map((v) => v.directory).filter(narrow))], runtime,
+      ...(item.literalPackage ? { literalPackage: true, titleIds: item.titleIds, launchArguments: item.launchArguments } : {}) };
   }).filter(Boolean);
   if (!contracts.length) return null;
-  const signatures = new Set(contracts.map((c) => JSON.stringify([c.settings.slice().sort(), c.userRoot, c.logFiles.slice().sort(), c.logDirectories.slice().sort()])));
+  const signatures = new Set(contracts.map((c) => JSON.stringify([c.settings.slice().sort(), c.userRoot, c.logFiles.slice().sort(), c.logDirectories.slice().sort(), c.literalPackage, c.titleIds, c.launchArguments])));
   if (signatures.size !== 1) throw new Error("Compiled PS4 launchers select different settings or progress sources");
   return { ...contracts[0], executables: contracts.map((c) => c.executable), runtime: [...new Set(contracts.flatMap((c) => c.runtime))],
     dependencies: [...dependencies] };
@@ -159,10 +160,17 @@ function resolveContract(root, data = cached(root), env = process.env) {
 if (!isMainThread) {
   const { archive } = require("./ps4-recomp-python-data");
   const { analyze } = require("./ps4-recomp-python-paths");
+  const { analyzeLiterals } = require("./ps4-recomp-launcher-literals");
   const contracts = [], errors = [];
   for (const file of workerData.files) {
     try { const bundle = archive(file), result = bundle && analyze(bundle, file); if (result) contracts.push(result); }
-    catch (error) { errors.push(`${path.basename(file)}: ${error.message}`); }
+    catch (error) {
+      try {
+        const bundle = archive(file, { dataOnly: true }), result = bundle && analyzeLiterals(bundle, file);
+        if (result) { contracts.push(result); continue; }
+      } catch {} // Unsupported/malformed data never becomes an inferred contract.
+      errors.push(`${path.basename(file)}: ${error.message}`);
+    }
   }
   parentPort.postMessage({ contracts, errors });
 }

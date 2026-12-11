@@ -3,6 +3,7 @@ name = "windows-capture"
 version = "2.0.1"
 authors = ["NiiightmareXD"]
 edition = "2024"
+rust-version = "1.95"
 description = "Fastest Windows Screen Capture Library For Rust 🔥"
 documentation = "https://docs.rs/windows-capture"
 readme = "README.md"

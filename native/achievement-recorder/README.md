@@ -1,54 +1,41 @@
-# Achievements recorder helper
+# Achievements Windows recorder helper
 
-This persistent Windows helper maintains a bounded rolling capture of the
-primary monitor through Windows Graphics Capture. Captured frames are encoded
-as five-second H.264/MP4 segments using the hardware-accelerated Windows Media
-pipeline exposed by `windows-capture`. Segment finalization and final clip
-composition are serialized so slow Windows Media operations cannot create an
-unbounded number of concurrent encoders. Normal five-second rotation bounds the
-video queue, sustained pipeline stalls can be recovered by the Electron
-controller, and audio queue pressure is capped in favor of keeping the game
-responsive. System output is captured from the current default Windows playback
-device through WASAPI loopback and encoded as stereo AAC at 48 kHz/192 kbps in
-the same MP4 segments.
+The Windows helper captures the configured notification monitor through Windows
+Graphics Capture. The active pipeline continuously encodes H.264 through Media
+Foundation and retains a bounded replay of compressed video and audio packets.
+A trigger retains the requested Before interval, waits for After, and exports
+the selected packets to MP4 without restarting the capture encoder. Partial
+material can be saved when a full interval is unavailable. Accepted save jobs
+and retained media share bounded queues and memory accounting.
 
-On Windows versions that expose `GraphicsCaptureSession.MinUpdateInterval`,
-the helper requests the selected 30/60 FPS interval from the operating system.
-Older Windows builds transparently keep the callback-side frame limiter.
+System audio uses WASAPI loopback from the default Windows playback device,
+encoded as stereo AAC at 48 kHz/192 kbps. Microphone input is not captured.
+Unavailable loopback audio is reported and recording continues video-only.
 
-When `Enable HDR-to-SDR Conversion for Records` is enabled, the helper captures
-FP16 scRGB frames and converts them on the GPU with a D3D11 tone-mapping shader
-before sending the resulting BGRA8 surface directly to the H.264 encoder. The
-saved file remains a standard SDR H.264/MP4 clip; this option is intended to
-preserve HDR highlights and colors on ordinary SDR players, not to create an
-HDR video. If the FP16 capture or shader cannot initialize, the helper logs the
-failure and falls back to its normal SDR capture backend before recording
-starts.
+HDR-to-SDR recording captures FP16 scRGB and tone-maps it on the GPU before
+encoding. Output remains SDR H.264/MP4. Initialization failures are reported
+with the available fallback. Linux and macOS use separate native helpers.
 
-When the Electron process sends a `trigger` command, the helper retains the
-configured half-duration before the command, records the other half after it,
-and composes those segments into the requested MP4 file. Old segments are
-deleted continuously and every helper run uses an isolated temporary session
-folder.
+HDR conversion normalizes the captured FP16 values and its fixed luminance
+reference using the captured display's SDR white level. The value is read when
+capture starts and remains stable for that session; no display query runs per
+frame. SDR capture is unchanged. The `hdr-white-level` event and `ready` details
+report the normalization or a neutral fallback when metadata is unavailable.
 
-The audio source is the complete default Windows output mix, so game audio and
-other sounds played through that device can be included. Microphone input is
-not captured. If WASAPI loopback cannot be initialized, the helper reports the
-reason and safely continues recording video-only instead of failing the entire
-achievement record.
+## Build on Windows
 
-Build the x64 release binary with:
+Use the Rust MSVC toolchain and Visual Studio C++ Build Tools with the Windows
+SDK. Run these commands from the application repository root:
 
 ```powershell
-cargo build --release --locked
-Copy-Item .\target\release\achievements-recorder.exe `
-  ..\..\utils\native\achievements-recorder.exe -Force
+npm run build:recorder
+npm run copy:recorder
+npm run verify:recorder
 ```
 
-End users do not need Rust or the Windows SDK. Electron Builder packages the
-prebuilt executable outside ASAR.
+Normal Windows packaging prepares and verifies the helper automatically.
+End users do not need Rust or the Windows SDK. Electron Builder packages
+`utils/native/achievements-recorder.exe` outside ASAR.
 
-The local `windows-capture` 2.0.1 source snapshot under `../vendor` is retained
-under its MIT license. `src/encoder.rs` contains the small project-specific
-extension used to submit an already tone-mapped Direct3D surface without a
-GPU-to-CPU readback.
+The vendored MIT-licensed `windows-capture` source and project changes are
+documented in [ACHIEVEMENTS-PATCH.md](../vendor/windows-capture/ACHIEVEMENTS-PATCH.md).

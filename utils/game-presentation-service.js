@@ -1,4 +1,5 @@
 "use strict";
+const { integrationPlatform } = require("./config-platform-groups");
 const path = require("path");
 const metadata = require("./game-presentation-metadata");
 const sources = require("./game-presentation-sources");
@@ -20,14 +21,14 @@ function createMetadataService({ getJson = async url => (await require("axios").
     return mapPromise;
   }
   async function execute({ config, userDataDir, force = false, reason = "manual" }) {
-    const platform = clean(config.platform).toLowerCase(), appid = String(config.appid || "");
+    const platform = integrationPlatform(config), appid = String(config.appid || "");
     const previous = metadata.read({ userDataDir, config });
     const options = { directory: config.config_path, userDataDir, platform, appid };
     const persist = data => metadata.storeNormalized({ ...options, data });
     const base = { platform, appid, reason };
     if (!force && sources.complete(previous)) { const data = persist(previous); return { ok: true, code: "unchanged", metadata: data || previous }; }
     let result, lastError, nameLookupCode;
-    const steamId = sources.steamId(config), nativeSteam = ["steam", "steam-official", "markerpatch", "madnesspatch"].includes(platform);
+    const steamId = sources.steamId(config), nativeSteam = ["steam", "steam-official", "markerpatch", "madnesspatch", "xlive-steamworks"].includes(platform);
     let lookupConfig = config;
     const fetchSteam = async () => {
       const response = await getJson(`https://store.steampowered.com/api/appdetails?appids=${steamId}&l=english`);

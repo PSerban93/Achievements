@@ -1,4 +1,5 @@
 "use strict";
+const { integrationPlatform } = require("./config-platform-groups");
 
 const crypto = require("crypto");
 const fs = require("fs");
@@ -6,12 +7,18 @@ const path = require("path");
 
 const { writeJsonAtomicSync } = require("./atomic-json-store");
 const { sanitizeConfigName } = require("./config-name");
+const {
+  parseAchievementRows,
+  snapshotCount,
+  validateCount,
+} = require("./local-patch-achievements");
 
 const MADNESSPATCH_APP_ID = "19680";
 const MADNESSPATCH_PLATFORM = "madnesspatch";
 const MADNESSPATCH_PROVIDER = "madnesspatch";
 const MADNESSPATCH_GAME_NAME = "Alice: Madness Returns";
 const MADNESSPATCH_CONFIG_NAME = "Alice: Madness Returns (MadnessPatch)";
+// Minimum base list and fallback for pre-count configs; resources define the total.
 const MADNESSPATCH_ACHIEVEMENT_COUNT = 45;
 const MADNESSPATCH_SECRET_INDICES = new Set([
   1, 2, 3, 4, 5, 6, 7, 13, 14, 15, 16, 17, 18, 19, 31, 33, 35,
@@ -284,14 +291,19 @@ function readMadnessPatchStateFile(stateFile) {
   }
 }
 
-function buildMadnessPatchSnapshot(flag, previousSnapshot = {}) {
+function buildMadnessPatchSnapshot(
+  flag,
+  previousSnapshot = {},
+  count = snapshotCount(null, previousSnapshot, "MADNESSPATCH", MADNESSPATCH_ACHIEVEMENT_COUNT),
+) {
   if (typeof flag !== "bigint" || flag < 0n) return null;
+  validateCount(count, "MadnessPatch");
   const previous =
     previousSnapshot && typeof previousSnapshot === "object"
       ? previousSnapshot
       : {};
   const snapshot = {};
-  for (let index = 0; index < MADNESSPATCH_ACHIEVEMENT_COUNT; index += 1) {
+  for (let index = 0; index < count; index += 1) {
     const name = `MADNESSPATCH_${index}`;
     const earned = (flag & (1n << BigInt(index))) !== 0n;
     const previousEntry = previous[name];
@@ -306,7 +318,7 @@ function buildMadnessPatchSnapshot(flag, previousSnapshot = {}) {
   return snapshot;
 }
 
-function readMadnessPatchSnapshot(stateFile, previousSnapshot = {}) {
+function readMadnessPatchSnapshot(stateFile, previousSnapshot = {}, config = null) {
   const parsed = readMadnessPatchStateFile(stateFile);
   if (!parsed.valid) {
     return {
@@ -317,10 +329,20 @@ function readMadnessPatchSnapshot(stateFile, previousSnapshot = {}) {
           : {},
     };
   }
-  return {
-    ...parsed,
-    snapshot: buildMadnessPatchSnapshot(parsed.flag, previousSnapshot),
-  };
+  try {
+    const count = snapshotCount(
+      config, previousSnapshot, "MADNESSPATCH", MADNESSPATCH_ACHIEVEMENT_COUNT,
+    );
+    return { ...parsed, snapshot: buildMadnessPatchSnapshot(parsed.flag, previousSnapshot, count) };
+  } catch (error) {
+    return {
+      ...parsed,
+      valid: false,
+      reason: "achievement-layout-invalid",
+      error: error.message,
+      snapshot: previousSnapshot,
+    };
+  }
 }
 
 function listMadnessPatchStateFiles(checkpointRoot) {
@@ -360,28 +382,9 @@ function getLatestMadnessPatchStateFile(configOrRoot) {
 }
 
 function parseLanguageFile(filePath) {
-  const rows = decodeTextBuffer(fs.readFileSync(filePath))
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line, index) => {
-      const separator = line.indexOf("|");
-      if (separator <= 0) {
-        throw new Error(
-          `Invalid MadnessPatch achievement text at ${path.basename(filePath)}:${index + 1}`,
-        );
-      }
-      return {
-        displayName: line.slice(0, separator).trim(),
-        description: line.slice(separator + 1).trim(),
-      };
-    });
-  if (rows.length !== MADNESSPATCH_ACHIEVEMENT_COUNT) {
-    throw new Error(
-      `Expected ${MADNESSPATCH_ACHIEVEMENT_COUNT} MadnessPatch achievements in ${path.basename(filePath)}, found ${rows.length}`,
-    );
-  }
-  return rows;
+  return parseAchievementRows(
+    decodeTextBuffer(fs.readFileSync(filePath)), filePath, "MadnessPatch",
+  );
 }
 
 function validateMadnessPatchResources(detection) {
@@ -392,7 +395,11 @@ function validateMadnessPatchResources(detection) {
   if (!isFile(englishPath)) {
     throw new Error("MadnessPatch English achievement text is missing.");
   }
-  for (let index = 0; index < MADNESSPATCH_ACHIEVEMENT_COUNT; index += 1) {
+  const count = parseLanguageFile(englishPath).length;
+  if (count < MADNESSPATCH_ACHIEVEMENT_COUNT) {
+    throw new Error("MadnessPatch English achievement text is incomplete.");
+  }
+  for (let index = 0; index < count; index += 1) {
     if (!isFile(path.join(detection.paths.imagesDir, `${index}.png`))) {
       throw new Error(`MadnessPatch achievement image ${index}.png is missing.`);
     }
@@ -427,12 +434,13 @@ function buildMadnessPatchSchema(rootPath, options = {}) {
   }
 
   const schema = [];
-  for (let index = 0; index < MADNESSPATCH_ACHIEVEMENT_COUNT; index += 1) {
+  const english = localizedRows.get("english");
+  for (let index = 0; index < english.length; index += 1) {
     const displayName = {};
     const description = {};
     for (const [language, rows] of localizedRows.entries()) {
-      displayName[language] = rows[index].displayName;
-      description[language] = rows[index].description;
+      displayName[language] = (rows[index] || english[index]).displayName;
+      description[language] = (rows[index] || english[index]).description;
     }
     const entry = {
       hidden: MADNESSPATCH_SECRET_INDICES.has(index) ? 1 : 0,
@@ -452,6 +460,7 @@ function computeMadnessPatchResourceFingerprint(rootPath) {
   const detection = detectMadnessPatchRoot(rootPath);
   if (!detection.detected) return "";
   const hash = crypto.createHash("sha256");
+  hash.update("madnesspatch-ordinal-layout-v2");
   const candidates = [
     detection.paths.ini,
     detection.paths.proxy,
@@ -460,7 +469,10 @@ function computeMadnessPatchResourceFingerprint(rootPath) {
   for (const code of Object.keys(MADNESSPATCH_LANGUAGE_FILES)) {
     candidates.push(path.join(detection.paths.textDir, `${code}.txt`));
   }
-  for (let index = 0; index < MADNESSPATCH_ACHIEVEMENT_COUNT; index += 1) {
+  const count = parseLanguageFile(
+    path.join(detection.paths.textDir, "en.txt"),
+  ).length;
+  for (let index = 0; index < count; index += 1) {
     candidates.push(path.join(detection.paths.imagesDir, `${index}.png`));
   }
   for (const candidate of candidates) {
@@ -510,10 +522,10 @@ function chooseConfigPath(configsDir) {
   throw new Error("Could not allocate a MadnessPatch config filename.");
 }
 
-function copyImages(imagesDir, schemaDir) {
+function copyImages(imagesDir, schemaDir, count) {
   const targetImagesDir = path.join(schemaDir, "img");
   fs.mkdirSync(targetImagesDir, { recursive: true });
-  for (let index = 0; index < MADNESSPATCH_ACHIEVEMENT_COUNT; index += 1) {
+  for (let index = 0; index < count; index += 1) {
     const source = path.join(imagesDir, `${index}.png`);
     const destination = path.join(targetImagesDir, `${index}.png`);
     const temporary = path.join(
@@ -574,7 +586,7 @@ function ensureMadnessPatchConfig(options = {}) {
       schemaLanguages: requestedSchemaLanguages,
     });
     fs.mkdirSync(schemaDir, { recursive: true });
-    copyImages(built.detection.paths.imagesDir, schemaDir);
+    copyImages(built.detection.paths.imagesDir, schemaDir, built.schema.length);
     writeJsonAtomicSync(schemaPath, built.schema);
     languages = built.languages;
   }
@@ -584,7 +596,7 @@ function ensureMadnessPatchConfig(options = {}) {
     name: destination.name,
     displayName: MADNESSPATCH_CONFIG_NAME,
     appid: MADNESSPATCH_APP_ID,
-    platform: MADNESSPATCH_PLATFORM,
+    platform: "pcports",
     metadata_platform: "steam",
     config_path: schemaDir,
     save_path: checkpointRoot,
@@ -602,6 +614,9 @@ function ensureMadnessPatchConfig(options = {}) {
       type: "local-mod",
       provider: MADNESSPATCH_PROVIDER,
       version: 1,
+      achievement_count: parseLanguageFile(
+        path.join(detection.paths.textDir, "en.txt"),
+      ).length,
       game_path: detection.root,
       state_root: checkpointRoot,
     },
@@ -625,13 +640,7 @@ function ensureMadnessPatchConfig(options = {}) {
 }
 
 function isMadnessPatchConfig(config) {
-  const platform = String(config?.platform || "").trim().toLowerCase();
-  const provider = String(
-    config?.achievement_source?.provider || config?.achievement_provider || "",
-  )
-    .trim()
-    .toLowerCase();
-  return platform === MADNESSPATCH_PLATFORM || provider === MADNESSPATCH_PROVIDER;
+  return integrationPlatform(config) === MADNESSPATCH_PLATFORM;
 }
 
 function getMadnessPatchGamePath(config) {

@@ -1,3 +1,4 @@
+const { integrationPlatform } = require("./config-platform-groups");
 // playtime-log-watcher.js
 const { ipcMain, nativeImage } = require("electron");
 const fs = require("fs");
@@ -82,6 +83,13 @@ function getActiveLastPlayed() {
   return Object.fromEntries(entries);
 }
 
+function setActiveLastPlayed(configName, timestamp) {
+  const key = sanitizeConfigName(configName);
+  for (const tracker of activeWatchers.values()) {
+    if (tracker.sessionStarted && sanitizeConfigName(tracker.playtimeKey) === key) tracker.lastPlayedAt = timestamp;
+  }
+}
+
 function rebasePlaytimeSession(configName, timestamp = Date.now()) {
   const key = sanitizeConfigName(configName);
   for (const [appid, tracker] of activeWatchers) {
@@ -93,6 +101,10 @@ function rebasePlaytimeSession(configName, timestamp = Date.now()) {
 // if another quit handler cancels the exit; their next save starts here.
 function flushPlaytimeSessions() {
   for (const tracker of activeWatchers.values()) tracker.flush?.();
+}
+
+function hasActivePlaytimeSession() {
+  return [...activeWatchers.values()].some(tracker => tracker.isRunning?.() === true);
 }
 
 function notifyError(message) {
@@ -488,7 +500,55 @@ async function redownloadHeaderImage(userDataDir, appid, options = {}) {
   return { ...result, success: result.ok, sourceId: result.source };
 }
 
-function sendPlaytimeNotification(playData) {
+function isPlaytimeBootPending() {
+  // bootDone marks the initial cache/UI stage, not the end of folder scans.
+  return global.bootDone === false || global.bootWatcherPipelineComplete === false;
+}
+
+const deferredPlaytimeNotifications = new Map();
+let deferredPlaytimeTimer = null;
+let playtimeBootReadyAt = 0;
+function scheduleDeferredPlaytime(delay = 250) {
+  if (deferredPlaytimeTimer || !deferredPlaytimeNotifications.size) return;
+  // One inexpensive readiness check for all sessions. No per-game listeners,
+  // BrowserWindows or replayed session-start events during background boot.
+  deferredPlaytimeTimer = setTimeout(() => {
+    deferredPlaytimeTimer = null;
+    if (isPlaytimeBootPending()) { playtimeBootReadyAt = 0; scheduleDeferredPlaytime(); return; }
+    if (!playtimeBootReadyAt) { playtimeBootReadyAt = performance.now(); scheduleDeferredPlaytime(500); return; }
+    if (performance.now() - playtimeBootReadyAt < 500) { scheduleDeferredPlaytime(50); return; }
+    const [session, pending] = deferredPlaytimeNotifications.entries().next().value || [];
+    if (pending) {
+      deferredPlaytimeNotifications.delete(session);
+      if (!isPlaytimeDisabled() && pending.isValid()) {
+        const payload = pending.playData.phase === "start" ? { ...pending.playData,
+          description: tUi("playtime.descStart", {}, "Start Playtime!") } : pending.playData;
+        dispatchPlaytimeNotification(payload);
+      }
+    }
+    if (deferredPlaytimeNotifications.size) scheduleDeferredPlaytime(1000);
+    else playtimeBootReadyAt = 0;
+  }, delay);
+  deferredPlaytimeTimer.unref?.();
+}
+function cancelDeferredPlaytimeStart(session) {
+  if (deferredPlaytimeNotifications.get(session)?.playData.phase === "start") deferredPlaytimeNotifications.delete(session);
+  if (!deferredPlaytimeNotifications.size && deferredPlaytimeTimer) {
+    clearTimeout(deferredPlaytimeTimer); deferredPlaytimeTimer = null; playtimeBootReadyAt = 0;
+  }
+}
+function sendPlaytimeNotification(playData, { session, defer = false, isValid = () => true } = {}) {
+  if (defer || isPlaytimeBootPending()) {
+    deferredPlaytimeNotifications.set(session || Symbol(), { playData, isValid });
+    playtimeLogger.info("playtime:notification-deferred", {
+      phase: playData?.phase, displayName: playData?.displayName, reason: "waiting-for-boot-complete",
+    });
+    scheduleDeferredPlaytime();
+    return;
+  }
+  if (isValid()) dispatchPlaytimeNotification(playData);
+}
+function dispatchPlaytimeNotification(playData) {
   const startedAt = performance.now();
   try {
     ipcMain.emit("show-playtime", null, playData);
@@ -572,8 +632,8 @@ function formatDuration(ms) {
 function startPlaytimeLogWatcher(configData, options = {}) {
   const appid = String(configData?.appid || "").trim();
   const processNames = normalizeProcessNameList(configData?.process_name);
-  const platform = normalizePlatform(configData?.platform) || "steam";
-  const requiresPs4Runtime = platform === "ps4recomp";
+  const platform = normalizePlatform(integrationPlatform(configData)) || "steam";
+  const requiresPs4Runtime = platform === "ps4recomp" || require("./larp-achievements").isConfig(configData);
   const isSteamGridOnly =
     platform === "ps3recomp" || platform === "ps4recomp" || platform === "pcports" || platform === "x360recomp" || platform === "xenia" || platform === "rpcs3" || platform === "shadps4" || platform === "kytyps5";
   const launchPid =
@@ -665,6 +725,7 @@ function startPlaytimeLogWatcher(configData, options = {}) {
   activeWatchers.set(watcherKey, tracker);
   const cleanup = () => {
     closed = true;
+    cancelDeferredPlaytimeStart(tracker);
     if (unsubscribe) {
       try {
         unsubscribe();
@@ -679,8 +740,10 @@ function startPlaytimeLogWatcher(configData, options = {}) {
   tracker.cleanup = cleanup;
 
   const markSessionStarted = () => {
-    if (tracker.lastPlayedAt) return;
+    if (tracker.sessionStarted) return;
+    tracker.sessionStarted = true;
     tracker.lastPlayedAt = Date.now();
+    tracker.startedDuringBoot = isPlaytimeBootPending();
     ipcMain.emit("playtime:session-started", null, {
       configName: tracker.playtimeKey,
       startedAt: tracker.lastPlayedAt,
@@ -693,7 +756,7 @@ function startPlaytimeLogWatcher(configData, options = {}) {
     if (!playtimeStartMap.has(watcherKey)) {
       playtimeStartMap.set(watcherKey, Date.now());
     }
-    if (requiresPs4Runtime) playtimeLogger.info("ps4recomp:session:start", { configName: tracker.playtimeKey, appid });
+    if (requiresPs4Runtime) playtimeLogger.info(platform === "ps4recomp" ? "ps4recomp:session:start" : "larp:session:start", { configName: tracker.playtimeKey, appid });
     lastHeaderUrl = headerUrl || lastHeaderUrl || null;
     if (!isPlaytimeDisabled()) {
       const desc = tUi("playtime.descStart", {}, "Start Playtime!");
@@ -702,7 +765,8 @@ function startPlaytimeLogWatcher(configData, options = {}) {
         displayName: gameName,
         description: desc,
         headerUrl: headerUrl || fallbackHeaderUrl,
-      });
+      }, { session: tracker, defer: tracker.startedDuringBoot === true,
+        isValid: () => !closed && !stopping && seenRunning && activeWatchers.get(watcherKey) === tracker });
     }
   };
 
@@ -737,13 +801,15 @@ function startPlaytimeLogWatcher(configData, options = {}) {
   tracker.flush = () => {
     if (!closed) persistSession(Date.now());
   };
+  tracker.isRunning = () => !closed && !stopping && seenRunning && playtimeStartMap.has(watcherKey);
 
   const sendStop = async (headerUrlLocal) => {
+    cancelDeferredPlaytimeStart(tracker);
     const startedAt = playtimeStartMap.get(watcherKey) || Date.now();
     const endedAt = Date.now();
     const playedMs = Math.max(0, endedAt - startedAt);
     const key = tracker.playtimeKey;
-    if (requiresPs4Runtime) playtimeLogger.info("ps4recomp:session:stop", { configName: key, appid, playedMs });
+    if (requiresPs4Runtime) playtimeLogger.info(platform === "ps4recomp" ? "ps4recomp:session:stop" : "larp:session:stop", { configName: key, appid, playedMs });
     const persistenceStartedAt = performance.now();
     const savedTotalMs = await persistSession(endedAt, true);
     playtimeLogger.info("playtime:session-persisted", {
@@ -776,7 +842,7 @@ function startPlaytimeLogWatcher(configData, options = {}) {
         displayName: gameName,
         description: desc,
         headerUrl: headerUrlLocal || lastHeaderUrl || fallbackHeaderUrl,
-      });
+      }, { session: tracker });
     }
   };
 
@@ -813,6 +879,7 @@ function startPlaytimeLogWatcher(configData, options = {}) {
     if (!list.length) return;
     if (platform === "ps3recomp") for (const pid of ps3Pids) { if (!list.some((p) => p.pid === pid)) ps3Pids.delete(pid); }
     const running = list.some((p) => {
+      if (!require("./process-source-match").matchesProcessSource(configData, p)) return false;
       if (platform === "ps3recomp") {
         if (require("./ps3-recomp").matchesProcess(configData, p)) ps3Pids.add(p.pid);
         return ps3Pids.has(p.pid) && normalizedProcessNames.includes(String(p.name || "").toLowerCase());
@@ -874,9 +941,12 @@ function startPlaytimeLogWatcher(configData, options = {}) {
 module.exports = {
   startPlaytimeLogWatcher,
   configurePlaytimePreferences,
+  isPlaytimeBootPending,
   flushPlaytimeSessions,
+  hasActivePlaytimeSession,
   rebasePlaytimeSession,
   getActiveLastPlayed,
+  setActiveLastPlayed,
   cacheHeaderImage,
   redownloadHeaderImage,
   artworkSteamAppId,

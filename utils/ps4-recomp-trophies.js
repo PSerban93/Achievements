@@ -88,7 +88,8 @@ function xmlEntries(documents) {
     entry.displayName.english ||= Object.values(entry.displayName).find(Boolean);
     entry.description.english ||= Object.values(entry.description).find(Boolean) || "";
   }
-  return result;
+  return require("./psn-achievement-groups").attachPs4Groups(result, documents,
+    name => LANG[name.match(/_(\d{2})\./)?.[1]] || "english");
 }
 function addIcon(icons, name, bytes) {
   const match = /^TROP(\d{3,4})\.PNG$/i.exec(name);
@@ -103,7 +104,7 @@ function addIcon(icons, name, bytes) {
   if (icons.has(id)) throw new Error(`Duplicate trophy icon: ${id}`);
   icons.set(id, Buffer.from(bytes));
 }
-function trpContents(file, npcommid, key, readDocuments = true) {
+function trpContents(file, npcommid, key, readDocuments = true, includeDefinition = false) {
   const bytes = bounded(file, 128 * 1024 * 1024);
   if (bytes.length < 96 || bytes.readUInt32BE(0) !== 0xdca24d00) throw new Error("Invalid TRP header");
   const count = bytes.readUInt32BE(16), stride = bytes.readUInt32BE(20);
@@ -112,7 +113,8 @@ function trpContents(file, npcommid, key, readDocuments = true) {
   for (let index = 0; index < count; index++) {
     const at = 96 + index * stride, name = bytes.subarray(at, at + 32).toString("ascii").split("\0")[0];
     const isIcon = /^TROP\d{3,4}\.PNG$/i.test(name);
-    if (!isIcon && (!readDocuments || !/^TROP(?:_\d{2})?\.(?:XML|SFM|ESFM)$/i.test(name))) continue;
+    if (!isIcon && (!readDocuments || !/^TROP(?:_\d{2})?\.(?:XML|SFM|ESFM)$/i.test(name)) &&
+        !(includeDefinition && /^TROPCONF\.(?:XML|SFM|ESFM)$/i.test(name))) continue;
     const offset = Number(bytes.readBigUInt64BE(at + 32)), size = Number(bytes.readBigUInt64BE(at + 40));
     if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(size) || size > 4 * 1024 * 1024 || offset < 0 || size < 0 || offset + size > bytes.length) throw new Error("Invalid TRP entry");
     let text = bytes.subarray(offset, offset + size);
@@ -223,7 +225,7 @@ async function metadata(game) {
       const keyFile = path.join(game.installRoot, "trophy.key");
       const key = !exported && !documents.length && fs.existsSync(keyFile) ? bounded(keyFile, 256).toString("utf8").trim() : PUBLIC_RETAIL_TROPHY_KEY;
       if (!/^[a-f0-9]{32}$/i.test(key)) throw new Error("Invalid local trophy.key: expected 32 hexadecimal characters");
-      const contents = trpContents(path.join(trophyRoot, trp), bindings.get(Number(game.trophySet)), key, !exported && !documents.length);
+      const contents = trpContents(path.join(trophyRoot, trp), bindings.get(Number(game.trophySet)), key, !exported && !documents.length, game.port === "evac");
       documents.push(...contents.documents);
       for (const [id, bytes] of contents.icons) if (!icons.has(id)) icons.set(id, bytes);
     }
@@ -237,7 +239,18 @@ async function metadata(game) {
     const error = new Error("The trophy set belongs to a different collection game");
     error.code = "PS4_RECOMP_WRONG_SET"; throw error;
   }
-  const entries = xmlEntries(documents);
+  const definitionDocuments = documents.filter(document => /^TROPCONF\./i.test(document.name));
+  const entries = xmlEntries(documents.filter(document => !/^TROPCONF\./i.test(document.name)));
+  let evacDefinitionHash;
+  if (game.port === "evac") {
+    if (definitionDocuments.length !== 1 || /<!DOCTYPE|<!ENTITY/i.test(definitionDocuments[0].text)) throw new Error("EVAC PS4 requires its original TROPCONF definition");
+    const $ = cheerio.load(definitionDocuments[0].text, { xmlMode: true });
+    const definitions = $("trophyconf > trophy").toArray().map(element => ({ name: $(element).attr("id"),
+      trophyType: GRADES[$(element).attr("ttype")?.toLowerCase()], ps4_recomp_platinum_id: $(element).attr("pid") ?? "-1" }));
+    const { definitionHash } = require("./ps4-recomp-evac-progress");
+    evacDefinitionHash = definitionHash(definitions);
+    if (definitionHash(entries) !== evacDefinitionHash) throw new Error("EVAC PS4 localized trophies differ from the native definition");
+  }
   // xmlEntries orders US English first, with other languages as fallbacks.
   let title = "";
   for (const document of documents) {
@@ -246,7 +259,12 @@ async function metadata(game) {
     if (title) break;
   }
   const bind = path.join(game.gameRoot || game.installRoot, "sce_sys", "npbind.dat");
-  return { entries, icons, title, trophySet: game.trophySet,
+  const groupIdentities = new Set(documents.map(document => {
+    const $ = cheerio.load(document.text, { xmlMode: true });
+    return $("trophyconf > npcommid").first().text().trim().toUpperCase();
+  }).filter(value => /^NPWR\d{5}_\d{2}$/.test(value)));
+  return { entries, icons, title, trophySet: game.trophySet, ...(evacDefinitionHash ? { evacDefinitionHash } : {}),
+    groupNpCommId: groupIdentities.size === 1 ? [...groupIdentities][0] : "",
     npcommid: fs.existsSync(bind) ? npBindings(bind).get(Number(game.trophySet)) || "" : "" };
 }
 function trophyPng(grade, locked = false) {

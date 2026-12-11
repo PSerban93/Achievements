@@ -1,4 +1,5 @@
 "use strict";
+const { integrationPlatform } = require("./config-platform-groups");
 
 // Catalog lookup for presentation only. A different store's release never
 // becomes the config's AppID, achievement source or launch identity.
@@ -6,9 +7,9 @@ const localized = value => typeof value === "string" ? value :
   value && typeof value === "object" ? [value["en-US"], value["*"], value.en].find(item => typeof item === "string") || "" : "";
 const titleKey = value => localized(value).normalize("NFKD").replace(/\p{M}/gu, "")
   .toLowerCase().replace(/[™®©]/g, "").replace(/[^\p{L}\p{N}]/gu, "");
-const suffix = /\s*\((?:Steam(?: Official)?|Epic(?: Games| Official)?|GOG(?: Official)?|Uplay|Ubisoft(?: Official)?|EA(?: Official)?|Xbox PC|Xbox 360 Recomp|X360 Recomp|Xenia|RPCS3|PS3 Recomp|PS4 Recomp|PS5|shadPS4|KytyPS5|RetroAchievements|XLiveLessNess|PC Ports?)\)\s*$/i;
+const suffix = /\s*\((?:Steam(?: Official)?|Epic(?: Games| Official)?|GOG(?: Official)?|Uplay|Ubisoft(?: Official)?|EA(?: Official)?|Xbox PC|Xbox 360 Recomp|X360 Recomp|Xenia|RPCS3|PS3 Recomp|PS4 Recomp|PS5|shadPS4|KytyPS5|RetroAchievements|XLiveLessNess|xlive-steamworks|PC Ports?)\)\s*$/i;
 function searchTitle(config, fallback = "") {
-  const platform = String(config.platform).toLowerCase();
+  const platform = integrationPlatform(config);
   const collection = platform === "ps4recomp" &&
     require("./ps4-recomp-collections").collection(config.ps4_recomp_port);
   const portTitle = platform === "x360recomp" && require("./x360-recomp-discovery")
@@ -20,8 +21,8 @@ function searchTitle(config, fallback = "") {
   return title;
 }
 function preferredPlatforms(config) {
-  const platform = String(config.platform || "").toLowerCase();
-  if (["steam", "steam-official", "markerpatch", "madnesspatch"].includes(platform)) return ["steam"];
+  const platform = integrationPlatform(config);
+  if (["steam", "steam-official", "markerpatch", "madnesspatch", "xlive-steamworks"].includes(platform)) return ["steam"];
   if (["epic", "epic-official"].includes(platform)) return ["epic"];
   if (["gog", "gog-official"].includes(platform)) return ["gog"];
   if (["uplay", "ubisoft-official"].includes(platform)) return ["uplay"];
@@ -48,7 +49,7 @@ function nativeMatch(game, config, preferred) {
   if (usablePlatforms(game).some(platform => preferred.includes(platform))) return true;
   // Some PS3 serials are misclassified in GamesDB. Count them as conflicting
   // PS3 evidence too, so a wrong PSN association cannot win among homonyms.
-  return ["rpcs3", "ps3recomp"].includes(String(config.platform).toLowerCase()) && releases(game)
+  return ["rpcs3", "ps3recomp"].includes(integrationPlatform(config)) && releases(game)
     .some(release => /^(?:BC|BL|NP)[A-Z]{2}\d{5}(?:_\d{2})?$/i.test(String(release.external_id)));
 }
 function choose(items, config, title) {

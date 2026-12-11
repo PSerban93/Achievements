@@ -15,7 +15,7 @@ function createDiagnosticTracker() {
   function line(text) {
     const value = stripVTControlCharacters(text).trim();
     if (/Continue anyway\? \[Y\/N\]:\s*N\b/i.test(value)) declined = true;
-    if (!/^\[(?:WARN(?:ING)?|ERROR)\]/i.test(value)) {
+    if (!/^\[(?:WARN(?:ING)?|ERROR|FAIL)\]/i.test(value)) {
       inBlock = false;
       if (/^\[INFO\]|^(?:Generating|Writing|Creating|Fetching|Detecting|Copying|Cleanup complete\.|SETUP COMPLETE)/i.test(value)) reason = "";
       return;
@@ -23,8 +23,9 @@ function createDiagnosticTracker() {
     if (!inBlock) reason = "";
     inBlock = true;
     hasWarnings ||= /^\[WARN/i.test(value);
-    hasErrors ||= /^\[ERROR\]/i.test(value);
-    if (/cached GSE Tools version .*ships a broken generate_emu_config\.exe/i.test(value)) reason = "gseTools";
+    hasErrors ||= /^\[(?:ERROR|FAIL)\]/i.test(value);
+    if (/^\[FAIL\]/i.test(value) || /^\[ERROR\]\s+\d+ required item\(s\) failed\b/i.test(value)) reason = "requirements";
+    else if (/cached GSE Tools version .*ships a broken generate_emu_config\.exe/i.test(value)) reason = "gseTools";
     else if (/dummy_account\.txt.*not found|(?:username|password).*missing or empty in dummy_account\.txt/i.test(value)) reason = "credentials";
     else if (/^\[ERROR\]/i.test(value) && /requires Python|Python.*(?:was not|wasn't) found|asset pack.*(?:not found|missing required)|(?:uplay_r[12]\.ini|upc_r[12]\.ini|installerdata\.xml|origin_helper\.py).*not found|No \.exe files found|Please reinstall the game without/i.test(value)) reason = "requirements";
     else if (/After the above steps, rerun the script/i.test(value)) reason = "requirements";
@@ -59,7 +60,7 @@ function classifyCompletion(exitCode, output, scriptMissing, diagnostics, selfDe
     // The shell's missing-batch message is localized by Windows. A verified
     // final self-delete command provides the same evidence on other locales.
     if (cleanup >= 0 && setup > cleanup && launch > setup && (missing > launch || selfDeleteExpected) &&
-        !lines.slice(setup + 1).some(line => /^\[ERROR\]/i.test(line))) {
+        !lines.slice(setup + 1).some(line => /^\[(?:ERROR|FAIL)\]/i.test(line))) {
       completed = true; completionReason = "upstream-self-delete";
     }
   }

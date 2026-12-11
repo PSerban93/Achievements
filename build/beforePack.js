@@ -34,7 +34,23 @@ function excludeFromRootFiles(originalFiles) {
 }
 
 module.exports = async (context) => {
+  require("./worker-runtime").prepare(context);
+  if (context.electronPlatformName === "darwin") require("./prepare-macos").verify();
+  if (context.electronPlatformName === "linux") {
+    require("./prepare-linux-recorder").verify();
+    await require("./verify-schema-parse-linux").verify({ projectDir: context.packager.projectDir });
+    try {
+      const projectRequire = require("module").createRequire(require("path").join(context.packager.projectDir, "package.json"));
+      const koffi = projectRequire("koffi");
+      if (typeof koffi.load !== "function") throw new Error("Invalid Koffi API");
+    } catch (cause) {
+      throw new Error("Linux Koffi runtime could not be loaded. Install dependencies on this Linux machine with npm ci (including optional dependencies); do not copy node_modules from Windows. " + cause.message, { cause });
+    }
+  }
   if (context.electronPlatformName !== "win32") return;
+  require("./verify-windows-input-hook").verifyWindowsInputHook({
+    projectDir: context.packager.projectDir,
+  });
   await require("./verify-replay-media").verify(require("path").join(context.packager.projectDir, "utils/vendor/replay-media"));
   const packager = context.packager;
   // The platform options are shared between architecture builds. Do not allow

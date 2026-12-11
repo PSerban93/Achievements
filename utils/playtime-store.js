@@ -91,6 +91,19 @@ function setPlaytimeTotalAsync(configName, totalMs, onCommitted) {
   });
 }
 
+function setLastPlayedAsync(configName, updatedAt, onCommitted) {
+  if (!Number.isSafeInteger(updatedAt) || updatedAt < 0 || updatedAt > Date.now()) return Promise.reject(new Error("Invalid last played date"));
+  return enqueueWrite(async () => {
+    const key = sanitizeKey(configName), store = await readStoreAsync();
+    const previous = Object.hasOwn(store, key) ? store[key] : {};
+    const totalMs = Number(previous?.totalMs) || 0;
+    Object.defineProperty(store, key, { value: { ...previous, totalMs, updatedAt }, enumerable: true, configurable: true, writable: true });
+    await writeJsonAtomic(STORE_PATH, store, { backup: true });
+    onCommitted?.();
+    return { totalMs, updatedAt };
+  });
+}
+
 function accumulatePlaytime(configName, millis) {
   const key = sanitizeKey(configName);
   if (!Number.isFinite(millis) || millis <= 0)
@@ -156,6 +169,7 @@ module.exports = {
   getLastPlayedSnapshot,
   setPlaytimeTotal,
   setPlaytimeTotalAsync,
+  setLastPlayedAsync,
   hasPendingPlaytimeWrites,
   waitForPlaytimeWrites,
   sanitizeConfigName: sanitizeKey,

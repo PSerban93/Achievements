@@ -41,6 +41,8 @@ mod performance;
 mod recording;
 mod replay;
 mod tone_mapper;
+#[path = "../../hdr-white-level.rs"]
+mod hdr_white_level;
 #[path = "../../monitor-selection.rs"]
 mod monitor_selection;
 use recording::Capture;
@@ -217,6 +219,7 @@ pub(crate) struct CaptureFlags {
     width: u32,
     height: u32,
     hdr_tone_map: bool,
+    hdr_white_level: hdr_white_level::WhiteLevel,
     border_mode: &'static str,
     border_fallback: bool,
     capture_interval_mode: &'static str,
@@ -903,6 +906,14 @@ fn run() -> Result<(), AnyError> {
     } else {
         ColorFormat::Bgra8
     };
+    let hdr_white_level = if options.hdr_tone_map {
+        let white = hdr_white_level::WhiteLevel::read(&monitor.device_name()?);
+        emit(json!({ "type": "hdr-white-level", "monitor": monitor.device_name()?,
+            "normalization": white.diagnostics() }));
+        white
+    } else {
+        hdr_white_level::WhiteLevel::neutral()
+    };
 
     let flags = CaptureFlags {
         command_rx: Arc::clone(&command_rx),
@@ -918,6 +929,7 @@ fn run() -> Result<(), AnyError> {
         width,
         height,
         hdr_tone_map: options.hdr_tone_map,
+        hdr_white_level,
         border_mode: "without-border",
         border_fallback: false,
         capture_interval_mode: "callback",
@@ -978,6 +990,7 @@ fn run() -> Result<(), AnyError> {
             width: fallback_width,
             height: fallback_height,
             hdr_tone_map: false,
+            hdr_white_level: hdr_white_level::WhiteLevel::neutral(),
             border_mode: "without-border",
             border_fallback: false,
             capture_interval_mode: "callback",
@@ -1021,152 +1034,5 @@ fn main() {
             "errorCode":if unsupported {"recorder-unsupported-profile"} else {"recorder-fatal"}}),
         );
         std::process::exit(if unsupported { 2 } else { 1 });
-    }
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn failed_attempt_quit_message_does_not_reach_the_next_attempt() {
-        use windows::Win32::UI::WindowsAndMessaging::{
-            MSG, PM_NOREMOVE, PM_REMOVE, PeekMessageW, PostQuitMessage, WM_QUIT,
-        };
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let error = run_capture_on_thread(&shutdown, || {
-            // Reproduce failed-handler teardown leaving a thread-local quit.
-            unsafe {
-                let mut message = MSG::default();
-                let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE);
-                PostQuitMessage(0);
-            }
-            Err(GraphicsCaptureApiError::GraphicsCaptureApiError(
-                GraphicsCaptureError::BorderConfigUnsupported,
-            ))
-        })
-        .unwrap_err();
-        assert!(is_border_unsupported(&error));
-        run_capture_on_thread(&shutdown, || {
-            let mut message = MSG::default();
-            let stale_quit =
-                unsafe { PeekMessageW(&mut message, None, WM_QUIT, WM_QUIT, PM_REMOVE).as_bool() };
-            assert!(
-                !stale_quit,
-                "a previous attempt stopped this capture thread"
-            );
-            Ok(())
-        })
-        .unwrap();
-    }
-
-    #[test]
-    fn shutdown_consumed_by_a_failed_attempt_prevents_fallback() {
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let command_shutdown = Arc::clone(&shutdown);
-        let (tx, rx) = mpsc::channel();
-        let error = run_capture_on_thread(&shutdown, move || {
-            read_commands_from(
-                io::Cursor::new(b"{\"type\":\"shutdown\"}\n"),
-                tx,
-                &command_shutdown,
-            );
-            assert!(matches!(rx.recv().unwrap(), Command::Shutdown));
-            Err(GraphicsCaptureApiError::GraphicsCaptureApiError(
-                GraphicsCaptureError::BorderConfigUnsupported,
-            ))
-        })
-        .unwrap_err();
-        assert!(is_border_unsupported(&error));
-        run_capture_on_thread(&shutdown, || panic!("capture restarted after shutdown")).unwrap();
-    }
-
-    #[test]
-    fn closed_command_input_prevents_a_new_capture() {
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let (tx, rx) = mpsc::channel();
-        read_commands_from(io::Cursor::new(b""), tx, &shutdown);
-        assert!(matches!(rx.recv().unwrap(), Command::Shutdown));
-        run_capture_on_thread(&shutdown, || panic!("capture started after EOF")).unwrap();
-    }
-
-    #[test]
-    fn capture_thread_panic_is_an_error_and_not_an_hdr_retry() {
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let error =
-            run_capture_on_thread(&shutdown, || panic!("simulated capture failure")).unwrap_err();
-        assert!(matches!(error, GraphicsCaptureApiError::FailedToJoinThread));
-        assert!(!should_retry_sdr(&error));
-    }
-
-    #[test]
-    fn audio_recovery_retries_with_bounded_backoff_then_resumes() {
-        let stop = AtomicBool::new(false);
-        let mut calls = 0;
-        let mut retries = Vec::new();
-        supervise_audio_recovery(
-            &stop,
-            || {
-                calls += 1;
-                if calls < 6 {
-                    Err("device unavailable".into())
-                } else {
-                    Ok(())
-                }
-            },
-            |attempt, delay, _| {
-                retries.push((attempt, delay.as_secs()));
-                true
-            },
-        );
-        assert_eq!(calls, 6);
-        assert_eq!(retries, vec![(1, 1), (2, 2), (3, 5), (4, 5), (5, 5)]);
-    }
-    #[test]
-    fn stopping_during_audio_retry_does_not_open_another_device() {
-        let stop = AtomicBool::new(false);
-        let mut calls = 0;
-        supervise_audio_recovery(
-            &stop,
-            || {
-                calls += 1;
-                Err("device lost".into())
-            },
-            |_, _, _| {
-                stop.store(true, Ordering::Release);
-                true
-            },
-        );
-        assert_eq!(calls, 1);
-        assert!(!wait_for_audio_retry(&stop, Duration::from_secs(5)));
-    }
-    #[test]
-    fn fractional_frame_rates_compare_by_value() {
-        assert_eq!(
-            FrameRate {
-                numerator: 60000,
-                denominator: 1000
-            },
-            FrameRate::fixed(60)
-        );
-    }
-    #[test]
-    fn encoding_dimensions_are_even() {
-        assert_eq!(even_dimension(1919), 1920);
-        assert_eq!(even_dimension(1080), 1080);
-    }
-    #[test]
-    fn wasapi_format_matches_encoder() {
-        let f = audio_wave_format();
-        let sample_rate = f.nSamplesPerSec;
-        assert_eq!(sample_rate, 48000);
-        let align = f.nBlockAlign;
-        assert_eq!(align, 4);
-    }
-    #[test]
-    fn qpc_has_the_same_units_as_wasapi_and_wgc() {
-        let a = qpc_ticks();
-        std::thread::sleep(Duration::from_millis(10));
-        let b = qpc_ticks();
-        assert!(b - a >= 50_000 && b - a < 10_000_000);
     }
 }

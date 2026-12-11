@@ -1,6 +1,7 @@
 const fs = require("fs");
 const path = require("path");
 const { schemaHasNativePlatinum } = require("./platinum-summary");
+const { groupPlatform, integrationPlatform, isGroupedIntegration } = require("./config-platform-groups");
 
 const VALID_PLATFORMS = new Set([
   "steam",
@@ -21,9 +22,11 @@ const VALID_PLATFORMS = new Set([
   "rpcs3",
   "shadps4",
   "kytyps5",
+  // Legacy integration names remain valid for source and cache compatibility.
   "markerpatch",
   "madnesspatch",
   "xlivelessness",
+  "xlive-steamworks",
 ]);
 
 function normalizePlatform(value) {
@@ -86,13 +89,20 @@ function sanitizeAppIdForPlatform(value, platform) {
     return raw;
   }
   if (normalized === "x360recomp") return /^[0-9a-f]{8}$/i.test(raw) ? raw.toUpperCase() : "";
-  if (normalized === "xlivelessness") {
+  if (normalized === "xlivelessness" || normalized === "xlive-steamworks") {
     return /^[0-9a-f]{8}$/i.test(raw) ? raw.toUpperCase() : "";
   }
   return sanitizeAppId(raw);
 }
 
 function inferOfficialPlatformFromMarkers(config = {}) {
+  const source = integrationPlatform(config);
+  if (isGroupedIntegration(config) || source === "xlivelessness") return groupPlatform(source);
+  return groupPlatform(inferIntegrationFromMarkers(config)) || null;
+}
+
+function inferIntegrationFromMarkers(config = {}) {
+  if (config?.xls_config_path || config?.achievement_source?.provider === "xlive-steamworks") return "xlive-steamworks";
   if (config?.ps3_recomp_install_root && config?.ps3_recomp_progress_file) return "ps3recomp";
   if (config?.ps4_recomp_game && config?.ps4_recomp_install_root) return "ps4recomp";
   if (config?.pc_port_game && config?.pc_port_install_root) return "pcports";
@@ -130,6 +140,7 @@ function inferOfficialPlatformFromMarkers(config = {}) {
   if (configPath.includes(`${schemaNeedle}xlivelessness${path.sep}`)) {
     return "xlivelessness";
   }
+  if (configPath.includes(`${schemaNeedle}xlive-steamworks${path.sep}`)) return "xlive-steamworks";
 
   // Emulator configs can carry the same catalog identifiers as Epic Official.
   if (normalizePlatform(config?.platform) === "epic") return "";
@@ -208,6 +219,10 @@ function inferOfficialPlatformFromMarkers(config = {}) {
 }
 
 function inferPlatformAndSteamId({ config, mapping }) {
+  if (isGroupedIntegration(config)) {
+    return { platform: groupPlatform(integrationPlatform(config)),
+      steamAppId: config.steamAppId, appid: config.appid || config.appId };
+  }
   const currentPlatform = normalizePlatform(config.platform);
   const markerPlatform = inferOfficialPlatformFromMarkers(config);
   const rawAppId = config.appid || config.appId || config.steamAppId;
@@ -255,7 +270,7 @@ function inferPlatformAndSteamId({ config, mapping }) {
     platform === "retroachievements" ||
     platform === "markerpatch" ||
     platform === "madnesspatch" ||
-    platform === "xlivelessness"
+    platform === "xlivelessness" || platform === "xlive-steamworks"
   ) {
     steamAppId = "";
   } else if (platform === "ps3recomp" || platform === "ps4recomp" || platform === "pcports" || platform === "x360recomp" || platform === "xenia" || platform === "rpcs3" || platform === "kytyps5") {
@@ -297,6 +312,27 @@ function migrateConfigPlatforms({
         file: full,
         error: err.message,
       });
+      continue;
+    }
+
+    // Regrouping must not change Steam IDs, Platinum flags or source paths.
+    if (isGroupedIntegration(data)) {
+      const platform = groupPlatform(integrationPlatform(data));
+      if (data.platform !== platform) {
+        try {
+          const text = fs.readFileSync(full, "utf8");
+          fs.writeFileSync(full, replaceConfigPlatform(text, platform));
+          data.platform = platform;
+          updated++;
+        } catch (err) {
+          logger?.warn?.("platform-migrate:write-failed", { file: full, error: err.message });
+        }
+      }
+      const id = String(data.appid || data.appId || "").trim();
+      if (id) {
+        if (!platformIndex.has(id)) platformIndex.set(id, new Set());
+        platformIndex.get(id).add(integrationPlatform(data));
+      }
       continue;
     }
 
@@ -375,6 +411,31 @@ function migrateConfigPlatforms({
   return { updated, platformIndex };
 }
 
+// Replace only the root value, preserving every other byte of the config.
+function replaceConfigPlatform(text, platform) {
+  let depth = 0;
+  const edits = [];
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '{' || text[i] === '[') { depth++; continue; }
+    if (text[i] === '}' || text[i] === ']') { depth--; continue; }
+    if (text[i] !== '"') continue;
+    const start = i;
+    for (i++; i < text.length; i++) {
+      if (text[i] === '\\') { i++; continue; }
+      if (text[i] === '"') break;
+    }
+    if (depth !== 1 || JSON.parse(text.slice(start, i + 1)) !== "platform") continue;
+    const match = /^\s*:\s*("(?:[^"\\]|\\.)*")/.exec(text.slice(i + 1));
+    if (match) {
+      const end = i + 1 + match[0].length;
+      edits.push([end - match[1].length, end]);
+    }
+  }
+  for (const [start, end] of edits.reverse()) text = text.slice(0, start) + JSON.stringify(platform) + text.slice(end);
+  if (!edits.length || JSON.parse(text).platform !== platform) throw new Error("Config platform could not be updated");
+  return text;
+}
+
 function migrateSchemaStorage({ configsDir, platformIndex, logger = console }) {
   const schemaRoot = path.join(configsDir, "schema");
   let moved = 0;
@@ -408,6 +469,7 @@ function migrateSchemaStorage({ configsDir, platformIndex, logger = console }) {
     const appid = dir;
     const currentDir = path.join(schemaRoot, dir);
     const platforms = platformIndex?.get(appid);
+    if ([...(platforms || [])].some(value => groupPlatform(value) !== value)) continue;
     const prefersUplay = platforms?.has("uplay") && !platforms?.has("steam");
     const prefersGogOfficial =
       platforms?.has("gog-official") &&
@@ -513,6 +575,7 @@ function migrateSchemaStorage({ configsDir, platformIndex, logger = console }) {
       } catch {
         continue;
       }
+      if (isGroupedIntegration(data)) continue;
       const platform = normalizePlatform(data?.platform) || "steam";
       const appid =
         sanitizeAppIdForPlatform(data?.appid, platform) ||
@@ -554,6 +617,8 @@ function migrateSchemaStorage({ configsDir, platformIndex, logger = console }) {
                       ? "madnesspatch"
                     : platform === "xlivelessness"
                       ? "xlivelessness"
+                    : platform === "xlive-steamworks"
+                      ? "xlive-steamworks"
                       : "steam";
       const legacyDir = path.join(schemaRoot, appid);
       const nextDir = path.join(schemaRoot, storagePlatform, appid);
@@ -596,4 +661,5 @@ module.exports = {
   inferOfficialPlatformFromMarkers,
   inferPlatformAndSteamId,
   migrateSchemaStorage,
+  replaceConfigPlatform,
 };

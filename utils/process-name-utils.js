@@ -27,7 +27,8 @@ function normalizeProcessExecutableName(value) {
   const raw = String(value || "").trim();
   if (!raw) return "";
   try {
-    return path.basename(raw.replace(/\//g, "\\")).toLowerCase();
+    // Configs can contain a guest Windows path even on a POSIX host.
+    return path.win32.basename(raw.replace(/\//g, "\\")).toLowerCase();
   } catch {
     return raw.toLowerCase();
   }

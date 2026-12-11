@@ -6,6 +6,10 @@ const state = require("./x360-recomp-state");
 const { readDeclarations, expandPath, readPortConfig, argumentPaths, pathArguments } = require("./x360-recomp-paths");
 const { NAME: MANIFEST_NAME, readManifest } = require("./x360-recomp-manifest");
 const { readImports } = require("./x360-recomp-pe");
+const cogbox = require("./x360-recomp-cogbox");
+const evac = require("./x360-recomp-evac");
+const association = require("./x360-recomp-association");
+const launcherInstallation = require("./recomp-launcher-installation");
 
 // Specific native-port executables; generic launcher.exe is never a signature.
 const PORTS = [
@@ -57,7 +61,21 @@ function portableHint(root, entries, blocked) {
 // file, XEX alone, or a generic launcher name cannot claim a watched root.
 function hasInstallationHint(root, options = {}) {
   if (options.isBlocked?.(root)) return false;
+  if (cogbox.hasHint(root, { ...options, isPeFile })) return true;
+  if (evac.hasHint(root, { ...options, isPeFile })) return true;
+  if (declaredLauncherGames(root, options).games.length) return true;
   const entries = filesAt(root);
+  if (entries.some(entry => entry.isFile() && /\.(?:bat|cmd|ps1)$/i.test(entry.name))) {
+    const declarations = readDeclarations(root, entries, options).declarations;
+    for (const declaration of declarations.filter(entry => entry.kind === "launcher" && entry.runtime.game_data_root)) {
+      const data = declarationPath(declaration, "game_data_root", options), xex = data && path.join(data, "default.xex");
+      if (!xex || options.isBlocked?.(xex)) continue;
+      const id = readXexTitle(xex);
+      if (id && association.fromDeclarations(root, id, [declaration], {
+        blocked: options.isBlocked || (() => false), readXexTitle, resolve: (entry, key) => declarationPath(entry, key, options),
+        nativeAt: (directory, title, hints) => genericNativePort(directory, filesAt(directory), title, options.isBlocked || (() => false), hints) }).native) return true;
+    }
+  }
   return portableHint(root, entries, options.isBlocked || (() => false)) || entries.some((entry) => entry.isFile() && !entry.isSymbolicLink() &&
     !options.isBlocked?.(path.join(root, entry.name)) &&
     (entry.name.toLowerCase() === MANIFEST_NAME ||
@@ -68,12 +86,21 @@ function hasInstallationHint(root, options = {}) {
 function validateKnownInstallation(config, options = {}) {
   const root = config?.x360_recomp_install_root;
   if (!root || config.x360_recomp_source_only === true || options.isBlocked?.(root)) return false;
+  if (config.x360_recomp_adapter === "cogbox") {
+    return !!cogbox.discoverAt(root, { ...options, isPeFile, readXexTitle })?.games.some(game => game.titleId === config.appid);
+  }
+  if (config.x360_recomp_adapter === "evac") {
+    return evac.validateKnown(config, { ...options, isPeFile, readXexTitle });
+  }
   const executable = config.executable;
   const titleId = String(config.appid || "").toUpperCase();
   const xex = config.x360_recomp_xex_path;
   if (xex && (options.isBlocked?.(xex) || readXexTitle(xex) !== titleId)) return false;
+  if (config.recomp_launcher_selector && xex && declaredLauncherGames(root, { ...options, existingConfigs: [config] }).games.some(game =>
+      game.titleId === titleId && (state.samePath(game.executable, executable) || !executable &&
+        (Object.keys(game.launcherContext.env).length || game.launcherContext.launchComplete === false)))) return true;
   if (config.x360_recomp_generic === true && xex) {
-    return !!genericNativePort(root, filesAt(root), titleId, options.isBlocked || (() => false));
+    if (genericNativePort(root, filesAt(root), titleId, options.isBlocked || (() => false))) return true;
   }
   if (!executable || options.isBlocked?.(executable) || !isPeFile(executable)) return false;
   const namedPort = PORTS.some((port) => acceptsTitle(port, titleId) &&
@@ -91,8 +118,13 @@ const declarationPath = (entry, key, options) => entry.kind === "port-config" ?
 
 function launchFor(game, options) {
   if (game.manifest || !game.native?.names) return null;
-  const prior = (options.existingConfigs || []).find((cfg) => cfg.platform === "x360recomp" && cfg.appid === game.titleId &&
+  let prior = (options.existingConfigs || []).find((cfg) => cfg.platform === "x360recomp" && cfg.appid === game.titleId &&
     state.samePath(cfg.x360_recomp_install_root, game.installRoot));
+  if (!prior && game.native?.associated) {
+    const matches = (options.existingConfigs || []).filter(config => association.matchesInstallation(config, game));
+    if (matches.length > 1) throw new Error("Multiple existing configs match the local ReXGlue installation");
+    prior = matches[0];
+  }
   const executable = prior?.executable || game.executable;
   if (!executable) return null;
   const requestedBase = prior?.working_directory || path.dirname(executable);
@@ -105,6 +137,13 @@ function launchFor(game, options) {
     !state.samePath(executable, game.executable));
   if (edited) return { executable, arguments: prior.arguments || "", workingDirectory: requestedBase,
     runtime: argumentPaths(prior.arguments, base, options), source: "config-launch" };
+  if (game.launcherContext) {
+    // Discovery must not silently launch without an environment which changes
+    // the game's save paths. Existing launch setups remain owned by the user.
+    if (Object.keys(game.launcherContext.env).length || game.launcherContext.launchComplete === false) return null;
+    return { executable, arguments: launcherInstallation.quoteArguments(game.launcherContext.args),
+      workingDirectory: game.launcherContext.cwd, runtime: game.declarations[0].runtime, source: "auto" };
+  }
   const scripts = (game.declarations || []).filter((entry) => entry.kind === "launcher" && state.samePath(entry.executable, executable));
   const unique = scripts.filter((entry, i) => scripts.findIndex((other) => JSON.stringify(other.runtime) === JSON.stringify(entry.runtime) &&
     state.samePath(other.base, entry.base)) === i);
@@ -119,6 +158,7 @@ function launchFor(game, options) {
     const xex = game.xexPath || prior?.x360_recomp_xex_path;
     if (xex && !options.isBlocked?.(xex)) runtime.game_data_root = path.dirname(xex);
   }
+  if (game.profileLaunch && !runtime.user_data_root) runtime.user_data_root = game.inferredUserRoot;
   return { executable, arguments: pathArguments(runtime), workingDirectory: selected?.base || base, runtime, source: "auto" };
 }
 
@@ -166,7 +206,9 @@ function genericNativePort(root, entries, id, blocked, declarations = []) {
 function localProfile(installRoot, file, format, fallback = "default") {
   if (format === "tsv" || !inside(installRoot, file)) return fallback;
   const parts = path.relative(installRoot, file).split(path.sep);
-  return parts[0]?.toLowerCase() === "profiles" && parts.length >= 3 && safeProfile(parts[1]) ? parts[1] : fallback;
+  const namedUserData = parts[0]?.toLowerCase() === "user-data" &&
+    (parts.length === 4 && parts[2].toLowerCase() === "achievements" || parts.length === 3 && /^achievements\.(?:ini|json)$/i.test(parts[2]));
+  return (parts[0]?.toLowerCase() === "profiles" && parts.length >= 3 || namedUserData) && safeProfile(parts[1]) ? parts[1] : fallback;
 }
 function readXexTitle(file) {
   let fd;
@@ -189,13 +231,13 @@ function readXexTitle(file) {
   return "";
 }
 
-function statesAt(root, blocked, errors) {
+function statesAt(root, blocked, errors, select = () => true, limit = Infinity) {
   if (blocked(root)) return [];
   const found = [];
-  for (const entry of filesAt(root)) {
+  for (const entry of filesAt(root).slice(0, limit)) {
     if (!entry.isFile() || entry.isSymbolicLink()) continue;
     const file = path.join(root, entry.name);
-    if (blocked(file)) continue;
+    if (blocked(file) || !select(file)) continue;
     if (/^[a-f0-9]{8}\.toml$/i.test(entry.name) && path.basename(root).toLowerCase() === "achievements") {
       const id = state.titleId(entry.name.slice(0, 8));
       if (!id) continue;
@@ -234,7 +276,10 @@ function statesAt(root, blocked, errors) {
 
 function progressStatesAt(userRoot, ids, blocked, errors) {
   if (!userRoot || blocked(userRoot)) return [];
-  const found = [];
+  let exactFile = "";
+  try { if (fs.statSync(userRoot).isFile()) { exactFile = userRoot; userRoot = path.dirname(userRoot); } } catch {}
+  const found = statesAt(userRoot, blocked, errors).filter(item => ids.has(item.id) && (!exactFile || state.samePath(exactFile, item.file)));
+  if (exactFile) return found;
   for (const directory of filesAt(userRoot)) {
     if (!directory.isDirectory() || directory.isSymbolicLink() || directory.name.toLowerCase() !== "achievements") continue;
     const root = path.join(userRoot, directory.name);
@@ -245,6 +290,32 @@ function progressStatesAt(userRoot, ids, blocked, errors) {
     }
   }
   return found;
+}
+
+function declaredStates(context, id, options, errors) {
+  const sources = launcherInstallation.progressSources(context), found = new Map();
+  const blocked = file => !launcherInstallation.allowed(file, options);
+  // Only enumerate the fixed prefixes declared by this installation. The same
+  // descriptors are persisted for late-created files in the discovery watcher.
+  let budget = 4096;
+  for (const source of sources) {
+    const queue = [{ root: source.directory, depth: 0 }];
+    while (queue.length && budget > 0) {
+      const { root, depth } = queue.shift();
+      if (blocked(root)) continue;
+      for (const item of statesAt(root, blocked, errors, file => launcherInstallation.sourceMatches(source, file), budget)) {
+        if (item.id === id) found.set(process.platform === "win32" ? path.resolve(item.file).toLowerCase() : path.resolve(item.file), item);
+      }
+      if (source.kind === "file" || depth >= 8) continue;
+      for (const entry of filesAt(root)) {
+        if (--budget <= 0) break;
+        if (entry.isDirectory() && !entry.isSymbolicLink() && !/^(?:node_modules|\.git|cache|shader_cache|shaders)$/i.test(entry.name)) {
+          queue.push({ root: path.join(root, entry.name), depth: depth + 1 });
+        }
+      }
+    }
+  }
+  return [...found.values()];
 }
 
 // LEGO rewrites runtime paths after a portable installation is moved, without
@@ -316,6 +387,60 @@ function documentStates(documentsPath, ids, blocked, errors) {
   return found;
 }
 
+function declaredLauncherGames(root, options = {}) {
+  const resolved = launcherInstallation.read(root, options), games = [], errors = [...resolved.errors];
+  let rejected = false, legacy = false;
+  const blocked = options.isBlocked || (() => false);
+  for (const context of resolved.contexts) {
+    // Keep an existing port-specific path wizard ahead of generic declarations,
+    // including when it is the only source of the original-game location.
+    if (PORTS.some(port => port.pathConfig && port.names.includes(path.basename(context.executable).toLowerCase())) && isPeFile(context.executable)) legacy = true;
+    const originals = launcherInstallation.gameDirectories(context, options).map(dir => path.join(dir, "default.xex"))
+      .filter(file => launcherInstallation.allowed(file, options) && readXexTitle(file));
+    const ids = new Set(originals.map(readXexTitle));
+    if (!ids.size) continue; // A PS3/PS4/other manifest is not an Xbox installation.
+    if (ids.size !== 1 || !launcherInstallation.acceptsIdentity(context, [...ids][0])) {
+      rejected = true; errors.push({ root, error: "RecompLauncher game paths disagree with the original XEX TitleID" }); continue;
+    }
+    const id = [...ids][0], executableRoot = path.dirname(context.executable);
+    const peProgram = isPeFile(context.executable);
+    const named = peProgram ? PORTS.filter(port => acceptsTitle(port, id) && port.names.includes(path.basename(context.executable).toLowerCase())) : [];
+    // A port's own path wizard remains authoritative.
+    if (named.some(port => port.pathConfig)) continue;
+    let native = named.length === 1 ? named[0] : peProgram && genericNativePort(executableRoot, filesAt(executableRoot), id, blocked,
+      [{ kind: "launcher", executable: context.executable }]);
+    if (!native) {
+      const observed = declaredStates(context, id, options, errors);
+      const previous = (options.existingConfigs || []).find(config => config.appid === id && state.samePath(config.x360_recomp_install_root, root) &&
+        (state.samePath(config.executable, context.executable) || !config.executable && (Object.keys(context.env).length || context.launchComplete === false)) &&
+        config.recomp_launcher_selector && state.hasConfirmedProgress(config) &&
+        Object.values(config.x360_recomp_progress || {}).every(entry => !entry.file ||
+          launcherInstallation.progressSources(context).some(source => launcherInstallation.sourceMatches(source, entry.file))));
+      // Static/native runtimes need both the original identity and an observed
+      // supported state. The manifest or a nearby arbitrary binary is not proof
+      // of a persisted achievement format.
+      if (!observed.length && !previous) continue;
+      native = { id, names: [path.basename(context.executable).toLowerCase()], generic: true, adapter: "native-port" };
+    }
+    const users = context.paths.user;
+    if (users.length > 1 || context.paths.metadata.length > 1) {
+      errors.push({ root, error: "Multiple RecompLauncher user/metadata directories for one game" }); continue;
+    }
+    const runtime = { game_data_root: path.dirname(originals[0]), ...(users[0] ? { user_data_root: users[0] } : {}),
+      ...(context.paths.metadata[0] ? { metadata_root: context.paths.metadata[0] } : {}) };
+    native = { ...native, declaredExecutable: context.executable };
+    games.push({ appid: id, titleId: id, title: native.title || knownTitleForId(id) || path.basename(root),
+      installRoot: root, executable: context.executable, adapter: native.adapter || "rexglue", native,
+      launcherContext: context, installationConfirmed: true, sourceOnly: false,
+      declarations: [{ file: context.files[0], kind: "launcher", executable: context.executable, runtime, base: root }],
+      pathConfigFiles: context.files, xexPath: originals[0], metadataPaths: [],
+      declaredSearchRoots: launcherInstallation.progressSources(context).map(source => source.directory) });
+  }
+  const duplicateIds = new Set(games.filter((game, i) => games.findIndex(other => other.titleId === game.titleId) !== i).map(game => game.titleId));
+  if (duplicateIds.size) errors.push({ root, error: "Multiple declared installations for one TitleID; select an individual game folder" });
+  return { games: games.filter(game => !duplicateIds.has(game.titleId)), errors, resolved, legacy, rejected: rejected || duplicateIds.size > 0 };
+}
+
 // Registered save layouts take precedence over unrelated historical state.
 // Fable always forces exe/saves; reNut's path wizard owns both selected roots.
 // The verified SDK resolves these paths before loading TOML. Only an actual
@@ -323,7 +448,8 @@ function documentStates(documentsPath, ids, blocked, errors) {
 function registeredPaths(game, options) {
   const port = game.native;
   if (port?.generic) return null;
-  const executableRoot = game.launch?.executable ? path.dirname(game.launch.executable) : game.installRoot;
+  const executableRoot = game.launch?.executable ? path.dirname(game.launch.executable) :
+    game.launcherContext ? path.dirname(game.launcherContext.executable) : game.installRoot;
   if (!port?.saveLayout) {
     if (game.adapter === "rexglue" && !port?.format && !port?.progressUnavailable && game.launch?.runtime.user_data_root) {
       return { root: game.launch.runtime.user_data_root, source: "declared" };
@@ -352,7 +478,7 @@ function registeredPaths(game, options) {
 }
 
 async function discoverGames(root, options = {}) {
-  const blocked = options.isBlocked || (() => false), games = new Map(), unclaimedXex = new Map(), states = [], errors = [], ambiguousFiles = new Set();
+  const blocked = options.isBlocked || (() => false), games = new Map(), unclaimedXex = new Map(), states = [], errors = [], ambiguousFiles = new Set(), runtimeRoots = [];
   const fileKey = (file) => process.platform === "win32" ? path.resolve(file).toLowerCase() : path.resolve(file);
   const queue = [{ root: path.resolve(root), depth: 0 }];
   const keyOf = (game) => `${process.platform === "win32" ? path.resolve(game.installRoot).toLowerCase() : path.resolve(game.installRoot)}\0${game.titleId}`;
@@ -377,6 +503,32 @@ async function discoverGames(root, options = {}) {
     if (visited % 50 === 0) await new Promise((resolve) => setImmediate(resolve));
     const current = queue.shift();
     if (blocked(current.root)) continue;
+    const collection = cogbox.discoverAt(current.root, { ...options, isBlocked: blocked, isPeFile, readXexTitle });
+    if (collection) {
+      errors.push(...collection.errors);
+      for (const game of collection.games) add(game);
+      // COGBox owns its port, original-data and user-pN subdirectories. Do not
+      // turn each of those into a second generic ReXGlue installation.
+      continue;
+    }
+    const evacCollection = evac.discoverAt(current.root, { ...options, isBlocked: blocked, isPeFile, readXexTitle });
+    if (evacCollection) {
+      errors.push(...evacCollection.errors);
+      for (const game of evacCollection.games) add(game);
+      continue;
+    }
+    const declared = declaredLauncherGames(current.root, options);
+    errors.push(...declared.errors);
+    if (declared.games.length) {
+      for (const game of declared.games) add(game);
+      // Only a confirmed native installation takes ownership. Its data roots
+      // are inspected below, with the same TitleID/profile association rules.
+      continue;
+    }
+    // A readable declaration owns its installation even when its ISO has no
+    // extracted identity or its runtime's state format is not supported. Do not
+    // rediscover a settings/data subfolder as a different installation.
+    if (declared.rejected || declared.resolved.contexts.length && !declared.legacy) continue;
     const entries = filesAt(current.root), names = new Map(entries.filter((e) => e.isFile()).map((e) => [e.name.toLowerCase(), e.name]));
     const manifestEntry = entries.find((entry) => entry.isFile() && !entry.isSymbolicLink() && entry.name.toLowerCase() === MANIFEST_NAME);
     if (manifestEntry) {
@@ -394,6 +546,8 @@ async function discoverGames(root, options = {}) {
       continue;
     }
     states.push(...statesAt(current.root, blocked, errors));
+    if (entries.some(entry => entry.isFile() && !entry.isSymbolicLink() && RUNTIMES.includes(entry.name.toLowerCase()) &&
+        !blocked(path.join(current.root, entry.name)) && isPeFile(path.join(current.root, entry.name), true))) runtimeRoots.push(current.root);
     let installRoot = current.root;
     if (["assets", "game", "content", "base", "metadata", "game-info"].includes(path.basename(current.root).toLowerCase()) ||
         path.basename(current.root).toLowerCase() === "patched" && filesAt(path.dirname(current.root)).some((entry) => entry.isFile() && entry.name.toLowerCase() === "unleashedrecomp.exe")) installRoot = path.dirname(current.root);
@@ -537,7 +691,17 @@ async function discoverGames(root, options = {}) {
       }
     }
     if (native && id && acceptsTitle(native, id) && native.id !== id) native = { ...native, id };
-    if (!native && nativeMatches.length === 0 && xexPath && id) native = genericNativePort(installRoot, installEntries, id, blocked, declarations.declarations);
+    let declaredAmbiguous = false;
+    if (!native && nativeMatches.length === 0 && xexPath && id) {
+      native = genericNativePort(installRoot, installEntries, id, blocked, declarations.declarations);
+      if (!native) {
+        const declared = association.fromDeclarations(installRoot, id, declarations.declarations, {
+          blocked, readXexTitle, resolve: (entry, key) => declarationPath(entry, key, options),
+          nativeAt: (directory, title, hints) => genericNativePort(directory, filesAt(directory), title, blocked, hints) });
+        native = declared.native; declaredAmbiguous = declared.ambiguous;
+        if (declaredAmbiguous) errors.push({ root: installRoot, error: "Multiple declared native executables; explicit manifest required" });
+      }
+    }
     if (native && id && native.id !== id) errors.push({ root: installRoot, error: "Native executable / XEX TitleID mismatch" });
     else {
       id = id || native?.id || "";
@@ -546,8 +710,8 @@ async function discoverGames(root, options = {}) {
         const declaredId = dataRoot && !blocked(dataRoot) ? readXexTitle(path.join(dataRoot, "default.xex")) : "";
         return !declaredId || declaredId === id;
       });
-      if ((nativeMatches.length <= 1 || native) && id) {
-        const executableCandidates = native?.names ? executableEntries.filter((entry) =>
+      if (!declaredAmbiguous && (nativeMatches.length <= 1 || native) && id) {
+        const executableCandidates = native?.declaredExecutable ? [native.declaredExecutable] : native?.names ? executableEntries.filter((entry) =>
           entry.isFile() && !entry.isSymbolicLink() && native.names.includes(entry.name.toLowerCase()) &&
           !blocked(path.join(executableRoot, entry.name)) && isPeFile(path.join(executableRoot, entry.name)))
           .map((entry) => path.join(executableRoot, entry.name)) : native?.adapter === "hollow-json" ?
@@ -558,7 +722,8 @@ async function discoverGames(root, options = {}) {
           executable: executableCandidates.length === 1 ? executableCandidates[0] : "",
           adapter: native?.adapter || "rexglue", native, installationConfirmed: !!native,
           declarations: applicable, pathConfigFiles, xexPath, metadataPaths: [],
-          title: native?.title || path.basename(installRoot).replace(/_/g, " "), sourceOnly: false };
+          title: native?.title || path.basename(installRoot).replace(/_/g, " "), sourceOnly: false,
+          ...(native?.associated ? { profileLaunch: true } : {}) };
         if (native || applicable.some((entry) => entry.runtime.game_data_root || entry.runtime.user_data_root)) add(game);
         else if (xexPath) unclaimedXex.set(keyOf(game), game);
       }
@@ -568,6 +733,16 @@ async function discoverGames(root, options = {}) {
       queue.push({ root: path.join(current.root, entry.name), depth: current.depth + 1 });
     }
   }
+  const associated = association.associate({ root: path.resolve(root), states, runtimes: runtimeRoots, xexes: [...unclaimedXex.values()],
+    existing: options.existingConfigs || [], games: [...games.values()], blocked,
+    declarationsAt: directory => readDeclarations(directory, filesAt(directory), options).declarations,
+    nativeAt: (directory, id, declarations) => {
+      const entries = filesAt(directory), native = genericNativePort(directory, entries, id, blocked, declarations);
+      const executable = native?.names.length === 1 ? entries.find(entry => entry.name.toLowerCase() === native.names[0]) : null;
+      return native && { ...native, ...(executable ? { declaredExecutable: path.join(directory, executable.name) } : {}) };
+    } });
+  errors.push(...associated.errors);
+  for (const game of associated.games) add(game);
   // A generic runtime signature cannot associate one native executable with
   // several unrelated XEX titles. Require a manifest for that layout.
   const genericRoots = new Map();
@@ -584,10 +759,10 @@ async function discoverGames(root, options = {}) {
     cfg.x360_recomp_source_only !== true && !(cfg.x360_recomp_source_only === undefined && cfg.x360_recomp_adapter !== "reblue" &&
       !cfg.x360_recomp_xex_path && Object.values(cfg.x360_recomp_profiles || {}).some((value) => state.samePath(value, cfg.x360_recomp_install_root))) &&
     !blocked(cfg.x360_recomp_install_root));
-  const ids = new Set([...games.values()].map((game) => game.titleId));
-  for (const cfg of known) if (inside(root, cfg.x360_recomp_install_root)) ids.add(cfg.appid);
+  const ids = new Set([...games.values()].filter(game => game.adapter !== "evac").map((game) => game.titleId));
+  for (const cfg of known) if (inside(root, cfg.x360_recomp_install_root) && !evac.ownsConfig(cfg)) ids.add(cfg.appid);
   for (const game of games.values()) {
-    try { game.launch = launchFor(game, options); }
+    try { game.launch = game.adapter === "cogbox" ? cogbox.launchFor(game, options) : game.adapter === "evac" ? evac.launchFor(game, options) : launchFor(game, options); }
     catch (error) { game.launchInvalid = true; errors.push({ root: game.installRoot, error: error.message }); }
     if (game.launch) {
       const effective = relocatedDeclarations([{ file: "", kind: "config-launch", runtime: game.launch.runtime, base: game.launch.workingDirectory }],
@@ -598,15 +773,25 @@ async function discoverGames(root, options = {}) {
     }
     if (game.launch?.ambiguous || game.launchInvalid) game.ambiguousSource = true;
     game.portPaths = registeredPaths(game, options);
+    if (game.launcherContext) {
+      game.launcherSources = game.portPaths?.root ? [launcherInstallation.saveSource(game.portPaths.root)] : launcherInstallation.progressSources(game.launcherContext);
+      game.launcherSourceRoots = [...new Set(game.launcherSources.map(source => source.directory))];
+      states.push(...declaredStates(game.launcherContext, game.titleId, options, errors));
+    }
     if (game.portPaths?.root) states.push(...progressStatesAt(game.portPaths.root, new Set([game.titleId]), blocked, errors));
     else if (game.portPaths) errors.push({ root: game.installRoot, error: game.portPaths.reason || "Port save location is unavailable" });
   }
+  // EVAC's collection contract owns its portable profile locations. A missing
+  // local unlock file must not borrow another installation's Documents state.
   states.push(...documentStates(options.documentsPath, ids, blocked, errors));
   // Include declared external sources in the same association/ambiguity pass
   // as local state. This also lets save-only configs retain their identity.
   for (const game of games.values()) for (const entry of game.declarations || []) {
     const userRoot = declarationPath(entry, "user_data_root", options);
     if (userRoot) states.push(...progressStatesAt(userRoot, new Set([game.titleId]), blocked, errors));
+  }
+  for (const game of games.values()) for (const candidate of game.declaredSearchRoots || []) {
+    if (!blocked(candidate)) states.push(...progressStatesAt(candidate, new Set([game.titleId]), blocked, errors));
   }
   for (const game of games.values()) if (game.adapter === "unleashed") {
     const portable = fs.existsSync(path.join(game.installRoot, "portable.txt"));
@@ -635,6 +820,10 @@ async function discoverGames(root, options = {}) {
     }
     let candidates = [...games.values()].filter((game) => item.id ? game.titleId === item.id :
       inside(game.installRoot, item.file) && (item.format !== "ini-earned" || game.native?.generic && game.installationConfirmed));
+    const declaredOwners = candidates.filter(game => game.launcherSourceRoots?.length);
+    candidates = candidates.filter(game => game.launcherSources ? game.launcherSources.some(source => launcherInstallation.sourceMatches(source, item.file)) :
+      !game.launcherSourceRoots?.length || game.launcherSourceRoots.some(dir => inside(dir, item.file)));
+    if (!candidates.length && declaredOwners.length) continue;
     if (!item.id && candidates.length > 1) candidates = candidates.filter(game =>
       !candidates.some(other => !state.samePath(game.installRoot, other.installRoot) && inside(game.installRoot, other.installRoot)));
     // A known port's current path rule is stronger than a stale save from
@@ -672,8 +861,23 @@ async function discoverGames(root, options = {}) {
     (game.states ||= []).push(item);
   }
   for (const game of games.values()) {
-    game.profiles = {}; game.progress = {}; game.searchRoots = []; game.stateAliases = [];
-    if (game.manifest) {
+    game.profiles = {}; game.progress = {}; game.searchRoots = []; game.stateAliases = [...(game.stateAliases || [])];
+    game.searchRoots.push(...(game.declaredSearchRoots || []));
+    if (game.adapter === "evac") {
+      const sources = evac.progressSources(game, { ...options, isBlocked: blocked });
+      errors.push(...sources.errors);
+      game.profiles = sources.profiles; game.progress = sources.progress;
+      game.searchRoots = [evac.profileRoot(game)];
+      game.metadataPaths = [...new Set([...game.metadataPaths, ...sources.metadata])];
+      game.stateAliases.push(...Object.values(game.profiles));
+    } else if (game.adapter === "cogbox") {
+      const sources = cogbox.progressSources(game, blocked);
+      errors.push(...sources.errors);
+      game.profiles = sources.profiles; game.progress = sources.progress;
+      game.searchRoots = [game.installRoot];
+      game.stateAliases = [...Object.values(game.profiles),
+        ...cogbox.GAMES.find(entry => entry.id === game.titleId).ports.map(folder => path.join(game.installRoot, folder))];
+    } else if (game.manifest) {
       game.profiles = { ...game.manifest.profiles }; game.progress = { ...game.manifest.progress };
       game.stateAliases.push(...Object.values(game.profiles), ...(game.states || []).map((item) => item.userRoot));
       for (const entry of Object.values(game.progress)) {
@@ -706,7 +910,12 @@ async function discoverGames(root, options = {}) {
       game.profiles.default ||= path.join(profileRoot, "default");
       for (const [profile, userRoot] of Object.entries(game.profiles)) game.progress[profile] = { format: "toml", file: path.join(userRoot, "achievements", `${game.titleId}.toml`), source: "reblue-profile" };
     } else if (game.native?.progressFile) {
-      const file = path.join(game.installRoot, game.native.progressFile), userRoot = path.dirname(file);
+      const declaredFiles = (game.launcherContext?.saves || []).filter(file => path.basename(file).toLowerCase() === path.basename(game.native.progressFile).toLowerCase());
+      const file = declaredFiles.length === 1 ? declaredFiles[0] : path.join(game.installRoot, game.native.progressFile), userRoot = path.dirname(file);
+      if (declaredFiles.length > 1) {
+        game.profiles.default = game.installRoot; game.progress.default = { format: "pending", file: "", source: "pending", reason: "ambiguous-declared-source" };
+        errors.push({ root: game.installRoot, error: "Multiple declared progress files for one native game" }); continue;
+      }
       const descriptor = { format: game.native.format, file, source: "port-fixed" };
       const parsed = blocked(file) ? null : state.readSnapshot(file, {}, { titleId: game.titleId, descriptor });
       if (parsed && !parsed.valid && !parsed.missing) errors.push({ file, error: parsed.error });
@@ -803,7 +1012,16 @@ async function discoverGames(root, options = {}) {
       for (const [profile, userRoot] of Object.entries(oldProfiles)) {
         if (!state.validProfile(profile) || typeof userRoot !== "string" || !userRoot) continue;
         const current = game.progress[profile];
-        if (current?.source === "existing-state" || current?.source === "declared" || current?.source === "manifest" || game.manifest ||
+        if (game.adapter === "cogbox" && !current && prior.x360_recomp_adapter === "cogbox") {
+          const old = prior.x360_recomp_progress?.[profile];
+          if (old?.format === "toml" && state.hasConfirmedProgress({ x360_recomp_progress: { entry: old } }) &&
+              cogbox.profileForFile(game, old.file) === profile && cogbox.allowed(old.file, blocked)) {
+            game.profiles[profile] = path.dirname(path.dirname(old.file)); game.progress[profile] = { ...old };
+          }
+        }
+        if (game.adapter === "cogbox" && current && state.samePath(current.file, state.progressPath(prior, profile)) &&
+            state.hasConfirmedProgress({ x360_recomp_progress: { entry: prior.x360_recomp_progress?.[profile] } })) current.confirmed = true;
+        if (["cogbox", "evac"].includes(game.adapter) || current?.source === "existing-state" || current?.source === "declared" || current?.source === "manifest" || game.manifest ||
             game.portPaths?.root && ["port-fixed", "port-config", "registered-port"].includes(current?.source)) continue;
         const old = prior.x360_recomp_progress?.[profile] || { format: "toml", file: state.progressPath(prior, profile), source: "existing-config" };
         if (old.format === "pending") continue;
@@ -817,12 +1035,35 @@ async function discoverGames(root, options = {}) {
       if (!game.xexPath) game.xexPath = prior.x360_recomp_xex_path || "";
       game.metadataPaths.push(...(prior.x360_recomp_metadata_paths || []).filter((file) => typeof file === "string" && fs.existsSync(file)));
     }
+    if (game.launcherSourceRoots?.length) for (const [profile, descriptor] of Object.entries(game.progress)) {
+      if (!descriptor.file || (game.launcherSources ? game.launcherSources.some(source => launcherInstallation.sourceMatches(source, descriptor.file)) :
+          game.launcherSourceRoots.some(dir => inside(dir, descriptor.file)))) continue;
+      const saved = prior && state.progressPath(prior, profile);
+      if (saved && state.hasConfirmedProgress(prior) && state.samePath(saved, descriptor.file)) {
+        // An established manually configured source is stronger than a newly
+        // discovered hint. Never redirect it to another folder implicitly.
+        game.launcherSourceRoots.push(saved);
+        game.launcherSources?.push(launcherInstallation.saveSource(saved));
+      } else {
+        game.profiles[profile] = game.installRoot;
+        game.progress[profile] = { format: "pending", file: "", source: "pending", reason: "declared-source-not-observed" };
+      }
+    }
     if (Object.values(game.progress).some((entry) => entry.format === "tsv" && entry.file)) {
       for (const profile of Object.keys(game.profiles)) {
         if (["pending", "tsv-directory"].includes(game.progress[profile]?.format)) {
           delete game.profiles[profile]; delete game.progress[profile];
         }
       }
+    }
+    if (game.native?.associated && game.launch?.source === "auto") {
+      const previous = (options.existingConfigs || []).find(config => association.matchesInstallation(config, game));
+      const choices = Object.keys(game.profiles).filter(profile => game.progress[profile]?.format !== "pending");
+      const profile = choices.includes(previous?.x360_recomp_profile) ? previous.x360_recomp_profile : choices.includes("default") ? "default" : choices[0];
+      if (profile) {
+        game.launch.runtime.user_data_root = game.profiles[profile];
+        game.launch.arguments = pathArguments(game.launch.runtime); game.profileLaunch = true;
+      } else game.profileLaunch = false;
     }
     for (const candidate of [path.join(game.installRoot, "achievements.toml"), path.join(game.installRoot, "metadata", "achievements.toml"),
       path.join(game.installRoot, "game-info", "achievements.toml")]) if (!blocked(candidate) && fs.existsSync(candidate)) game.metadataPaths.push(candidate);
@@ -852,9 +1093,10 @@ async function discoverGames(root, options = {}) {
   for (const [file, owners] of claims) {
     const currentRoots = new Set(owners.map(({ game }) => fileKey(game.installRoot)));
     const existingOwner = known.some((cfg) => !currentRoots.has(fileKey(cfg.x360_recomp_install_root)) &&
+      !owners.some(({ game }) => game.adapter === "evac" && evac.matchesInstallation(cfg, game)) &&
       Object.keys(cfg.x360_recomp_profiles || {}).some((profile) => fileKey(state.progressPath(cfg, profile) || cfg.x360_recomp_install_root) === file));
     if (currentRoots.size < 2 && !existingOwner) continue;
-    for (const { game, profile } of owners) if (game.manifest || game.adapter === "unleashed" || game.portPaths || game.native?.progressFile) {
+    for (const { game, profile } of owners) if (game.manifest || game.launcherContext || ["unleashed", "evac"].includes(game.adapter) || game.portPaths || game.native?.progressFile) {
       game.progress[profile] = { format: "pending", file: "", source: "ambiguous-installation" };
       game.progressPending = true;
       errors.push({ root: game.installRoot, file, error: "Achievement file claimed by multiple installations; distinct sources required" });
@@ -865,12 +1107,19 @@ async function discoverGames(root, options = {}) {
 
 function isDiscoveryMarker(file) {
   const name = path.basename(file).toLowerCase();
-  return /(?:default\.xex|\.toml|\.bat|\.cmd|\.ps1|\.spa|\.xdbf)$/.test(name) ||
+  return name === launcherInstallation.NAME || /(?:default\.xex|\.toml|\.bat|\.cmd|\.ps1|\.spa|\.xdbf)$/.test(name) ||
     PORTS.some((port) => port.names.includes(name)) || name === MANIFEST_NAME || name === "ach-data" || name === "portable.txt" ||
     name === "achievements.json" || /^[a-f0-9]{16}\.tsv$/.test(name) || RUNTIMES.includes(name) || name === "renut.cfg" ||
-    name === "game-path.txt" ||
+    name === "game-path.txt" || name === "cogbox.exe" || name === "cogbox.ini" || name === "evac pc label.exe" ||
+    name === "catalogue.json" && path.basename(path.dirname(file)).toLowerCase() === "games" ||
+    name === "release.json" && evac.hasHint(path.dirname(file), { isPeFile }) ||
+    name === "runtime-manifest.ini" && path.basename(path.dirname(path.dirname(file))).toLowerCase() === "games" ||
+    name === "data.json" && path.basename(path.dirname(path.dirname(file))).toLowerCase() === "games" ||
+    name === "config.ini" && evac.hasHint(path.basename(path.dirname(file)).toLowerCase() === "user-data" ? path.dirname(path.dirname(file)) : path.dirname(file), { isPeFile }) ||
+    name === "catalog.txt" && /^[a-f0-9]{8}$/i.test(path.basename(path.dirname(file))) && path.basename(path.dirname(path.dirname(file))).toLowerCase() === "achievements" ||
     /\.exe$/i.test(name) && RUNTIMES.some((runtime) => fs.existsSync(path.join(path.dirname(file), runtime)));
 }
 
 module.exports = { discoverGames, readXexTitle, filesAt, inside, isDiscoveryMarker, hasInstallationHint, validateKnownInstallation, localProfile, knownTitleForId,
+  isEvacRoot: (root, options = {}) => evac.hasHint(root, { ...options, isPeFile }),
   readProgressCandidate: (file) => statesAt(path.dirname(file), () => false, []).find((item) => state.samePath(item.file, file)) || null };

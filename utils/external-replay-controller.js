@@ -217,17 +217,27 @@ class ExternalReplayController extends EventEmitter {
       for(const job of group) job.source=found.file;
       found.assertUnambiguous();
       if(command.outcomeUncertain)for(const job of group)await this.journal(job,"save-file-recovered",{batchId:seed.id,source:found.file,saveOutcomeUncertain:true});
-      let sourceConfirmed=false;
+      let sourceConfirmed=false,sourceConfirmation="unconfirmed";
       if(typeof command.sourcePath==="string" && path.isAbsolute(command.sourcePath)) {
         const receipt=await fs.promises.realpath(command.sourcePath);
         if(receipt.toLowerCase()!==path.resolve(found.file).toLowerCase()) throw Object.assign(new Error("GPU capture response points to another file; observed source preserved."),{code:"replay-source-receipt-mismatch"});
         sourceConfirmed=true;
+        sourceConfirmation="provider-receipt";
+      } else if(!command.outcomeUncertain && typeof found.confirmAssociation==="function") {
+        const association=await found.confirmAssociation();
+        const root=await fs.promises.realpath(settings.root);
+        if(association?.provider===seed.provider && association.sentAt===command.sentAt &&
+          path.resolve(association.root).toLowerCase()===root.toLowerCase() &&
+          path.resolve(association.file).toLowerCase()===path.resolve(found.file).toLowerCase()) {
+          sourceConfirmed=true;
+          sourceConfirmation="observed-new-file";
+        }
       }
       // Seal this association before another save can create a second file.
       // Later publication still checks file identity, mutation and the monitor.
       found.assertUnambiguous();observer.close();observer=null;
       await this.withHistory(async()=>{
-        source=await this.history.add(found,settings,command.sentAt,{sourceConfirmed});
+        source=await this.history.add(found,settings,command.sentAt,{sourceConfirmed,sourceConfirmation});
         for(const job of group) {
           job.protectedSources=[source];
           try {
@@ -275,7 +285,7 @@ class ExternalReplayController extends EventEmitter {
         } catch(error) {await this.withHistory(()=>this.history.mark(sources||job.protectedSources,false));await this.fail(job,error);}
       }
       if(group.every(job=>job.published)) await this.withHistory(()=>this.history.mark([source],true));
-      this.emit("source-retained",{source:source.file,reason:"history-for-following-notifications",retainSeconds:RETAIN_MS/1000,batchSize:group.length,sourceConfirmed:source.sourceConfirmed});
+      this.emit("source-retained",{source:source.file,reason:"history-for-following-notifications",retainSeconds:RETAIN_MS/1000,batchSize:group.length,sourceConfirmed:source.sourceConfirmed,sourceConfirmation:source.sourceConfirmation});
     } catch(error) {
       await this.withHistory(()=>this.history.mark([source],false));
       for(const job of group) if(!job.published) await this.fail(job,error);

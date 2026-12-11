@@ -8,6 +8,7 @@
   const panel = document.getElementById("dashboardPanel");
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   const values = window.Dashboard3DSettings;
+  const cardSelector = ".dash-card,.dashboard-collection-card,.dashboard-library-card";
   let settings = values.normalize();
   let enabled = false, card = null, bounds = null, frame = 0, pointer = null;
   let controllerCard = null, controllerHeld = false, controllerBlocked = false, controllerDraining = false;
@@ -50,7 +51,7 @@
   }
   function controllerTarget(allowed) {
     const focused = document.activeElement;
-    if (!allowed || !available() || !focused?.matches?.(".dash-card,.dashboard-collection-card") ||
+    if (!allowed || !available() || !focused?.matches?.(cardSelector) ||
         !surface.contains(focused) || !focused.getClientRects().length || focused.closest("[hidden],.hidden,[inert]") ||
         panel?.classList.contains("has-game-page") || panel?.classList.contains("dashboard-narrow-details") ||
         window.__dashboardContextMenuOpen || window.__dashboardContextMenuIgnoreClick ||
@@ -92,7 +93,7 @@
     if (event.pointerType !== "mouse" || !available()) { reset(); return; }
     // Keep the hit target stable during a click. Never cancel input events.
     if (event.buttons) return;
-    const target = event.target.closest?.(".dash-card, .dashboard-collection-card");
+    const target = event.target.closest?.(cardSelector);
     if (!target || !surface.contains(target)) { reset(); return; }
     if (target !== card) {
       reset(); card = target;
@@ -122,17 +123,22 @@
   window.AchievementsDashboard3D = {
     configure(preferences) {
       const next = values.normalize(preferences);
-      if (values.fields.some(field => settings[field.key] !== next[field.key])) reset();
+      const changed = values.fields.some(field => settings[field.key] !== next[field.key]);
+      if (changed) reset();
       settings = next;
       for (const [name, value] of Object.entries({
         "--dash-3d-zoom": String(settings.dashboard3dZoom / 100),
         "--dash-3d-lift": `${settings.dashboard3dLift}px`,
         "--dash-3d-perspective": `${settings.dashboard3dPerspective}px`,
+        "--dash-3d-tilt-limit-x": String(settings.dashboard3dTiltX),
+        "--dash-3d-tilt-limit-y": String(settings.dashboard3dTiltY),
         "--dash-3d-follow": `${settings.dashboard3dFollowMs}ms`,
         "--dash-3d-return": `${settings.dashboard3dReturnMs}ms`,
         "--dashboard-3d-clearance": `${Math.ceil(20 + settings.dashboard3dLift + (settings.dashboard3dZoom - 100) * 1.5 + Math.max(settings.dashboard3dTiltX, settings.dashboard3dTiltY) * 1.5)}px`,
       })) if (root.style.getPropertyValue(name) !== value) root.style.setProperty(name, value);
+      const wasEnabled = enabled;
       this.setEnabled(preferences.dashboard3dEffects);
+      if (changed && wasEnabled === enabled) document.dispatchEvent(new CustomEvent("dashboard-3d:changed"));
     },
     setEnabled(value) {
       const next = value === true;

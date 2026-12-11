@@ -70,8 +70,23 @@ async function observeReplayFolder(root, provider, signal) {
             const metadata=await probe(file,{signal});
             if(selectedSince===null) selectedSince=performance.now();
             if(performance.now()-selectedSince<1000) continue;
-            return {file,stat,metadata, assertUnambiguous() {
+            const assertUnambiguous = () => {
               if(watcherError || [...candidates].some(([f,t])=>t>=sentAt && !seen.has(f.toLowerCase()) && f!==file)) throw new Error("Replay source association became ambiguous; original retained");
+            };
+            return {file,stat,metadata,assertUnambiguous, async confirmAssociation() {
+              assertUnambiguous();
+              // Reconcile the inventory as well as watcher events. Only a new,
+              // single completed file under this operation's configured root
+              // can authorize later cleanup when the API has no path receipt.
+              const freshFiles=(await inventory()).filter(candidate=>!seen.has(candidate.toLowerCase()) &&
+                (candidates.get(candidate) ?? Infinity)>=sentAt);
+              if(freshFiles.length!==1 || freshFiles[0]!==file) throw Object.assign(new Error("Replay source association became ambiguous; original retained"),{code:"replay-source-ambiguous"});
+              const current=await fs.promises.lstat(file),resolved=await fs.promises.realpath(file);
+              if(!current.isFile() || resolved.toLowerCase()!==file.toLowerCase() ||
+                ["size","mtimeMs","dev","ino","birthtimeMs"].some(key=>current[key]!==stat[key]))
+                throw Object.assign(new Error("Replay source changed during confirmation; original retained"),{code:"replay-source-changed"});
+              assertUnambiguous();
+              return {root,provider,file,sentAt};
             }};
           } catch(error) { if(error.code==="ABORT_ERR" || signal?.aborted) throw error; if(!["ENOENT","EBUSY","EPERM"].includes(error.code) && !/incomplete|unsupported video|ffprobe/i.test(error.message)) throw error; }
         }

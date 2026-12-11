@@ -1,0 +1,8 @@
+{
+  "compilerOptions": {
+    "outDir": "dist", "module": "ESNext", "target": "ES2020", "jsx": "react-jsx",
+    "moduleResolution": "node", "strict": true, "esModuleInterop": true,
+    "noUnusedLocals": true, "noUnusedParameters": true, "skipLibCheck": true
+  },
+  "include": ["src"]
+}

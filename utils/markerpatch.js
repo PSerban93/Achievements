@@ -1,4 +1,5 @@
 "use strict";
+const { integrationPlatform } = require("./config-platform-groups");
 
 const crypto = require("crypto");
 const fs = require("fs");
@@ -6,12 +7,21 @@ const path = require("path");
 
 const { writeJsonAtomicSync } = require("./atomic-json-store");
 const { sanitizeConfigName } = require("./config-name");
+const {
+  parseAchievementRows,
+  snapshotCount,
+  validateCount,
+} = require("./local-patch-achievements");
 
 const MARKERPATCH_APP_ID = "47780";
 const MARKERPATCH_PLATFORM = "markerpatch";
 const MARKERPATCH_GAME_NAME = "Dead Space 2";
 const MARKERPATCH_CONFIG_NAME = "Dead Space 2 (MarkerPatch)";
+// Minimum base list and fallback for pre-count configs; resources define the total.
 const MARKERPATCH_ACHIEVEMENT_COUNT = 51;
+const MARKERPATCH_SECRET_INDICES = new Set([
+  1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 51, 52, 53,
+]);
 const MARKERPATCH_PROVIDER = "markerpatch";
 const MARKERPATCH_STATE_RELATIVE_PATH = path.join(
   "EA Games",
@@ -216,14 +226,19 @@ function readMarkerPatchStateFile(stateFile) {
   }
 }
 
-function buildMarkerPatchSnapshot(flag, previousSnapshot = {}) {
+function buildMarkerPatchSnapshot(
+  flag,
+  previousSnapshot = {},
+  count = snapshotCount(null, previousSnapshot, "MARKERPATCH", MARKERPATCH_ACHIEVEMENT_COUNT),
+) {
   if (typeof flag !== "bigint" || flag < 0n) return null;
+  validateCount(count, "MarkerPatch");
   const previous =
     previousSnapshot && typeof previousSnapshot === "object"
       ? previousSnapshot
       : {};
   const snapshot = {};
-  for (let index = 0; index < MARKERPATCH_ACHIEVEMENT_COUNT; index += 1) {
+  for (let index = 0; index < count; index += 1) {
     const name = `MARKERPATCH_${index}`;
     const earned = (flag & (1n << BigInt(index))) !== 0n;
     const previousEntry = previous[name];
@@ -238,7 +253,7 @@ function buildMarkerPatchSnapshot(flag, previousSnapshot = {}) {
   return snapshot;
 }
 
-function readMarkerPatchSnapshot(stateFile, previousSnapshot = {}) {
+function readMarkerPatchSnapshot(stateFile, previousSnapshot = {}, config = null) {
   const parsed = readMarkerPatchStateFile(stateFile);
   if (!parsed.valid) {
     return {
@@ -249,36 +264,26 @@ function readMarkerPatchSnapshot(stateFile, previousSnapshot = {}) {
           : {},
     };
   }
-  return {
-    ...parsed,
-    snapshot: buildMarkerPatchSnapshot(parsed.flag, previousSnapshot),
-  };
+  try {
+    const count = snapshotCount(
+      config, previousSnapshot, "MARKERPATCH", MARKERPATCH_ACHIEVEMENT_COUNT,
+    );
+    return { ...parsed, snapshot: buildMarkerPatchSnapshot(parsed.flag, previousSnapshot, count) };
+  } catch (error) {
+    return {
+      ...parsed,
+      valid: false,
+      reason: "achievement-layout-invalid",
+      error: error.message,
+      snapshot: previousSnapshot,
+    };
+  }
 }
 
 function parseMarkerPatchLanguageFile(filePath) {
-  const text = decodeTextBuffer(fs.readFileSync(filePath));
-  const rows = text
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line, index) => {
-      const separator = line.indexOf("|");
-      if (separator <= 0) {
-        throw new Error(
-          `Invalid MarkerPatch achievement text at ${path.basename(filePath)}:${index + 1}`,
-        );
-      }
-      return {
-        displayName: line.slice(0, separator).trim(),
-        description: line.slice(separator + 1).trim(),
-      };
-    });
-  if (rows.length !== MARKERPATCH_ACHIEVEMENT_COUNT) {
-    throw new Error(
-      `Expected ${MARKERPATCH_ACHIEVEMENT_COUNT} MarkerPatch achievements in ${path.basename(filePath)}, found ${rows.length}`,
-    );
-  }
-  return rows;
+  return parseAchievementRows(
+    decodeTextBuffer(fs.readFileSync(filePath)), filePath, "MarkerPatch",
+  );
 }
 
 function validateMarkerPatchResources(detection) {
@@ -289,7 +294,11 @@ function validateMarkerPatchResources(detection) {
   if (!isFile(englishPath)) {
     throw new Error("MarkerPatch English achievement text is missing.");
   }
-  for (let index = 0; index < MARKERPATCH_ACHIEVEMENT_COUNT; index += 1) {
+  const count = parseMarkerPatchLanguageFile(englishPath).length;
+  if (count < MARKERPATCH_ACHIEVEMENT_COUNT) {
+    throw new Error("MarkerPatch English achievement text is incomplete.");
+  }
+  for (let index = 0; index < count; index += 1) {
     const iconPath = path.join(detection.paths.imagesDir, `${index}.png`);
     if (!isFile(iconPath)) {
       throw new Error(`MarkerPatch achievement image ${index}.png is missing.`);
@@ -328,15 +337,16 @@ function buildMarkerPatchSchema(rootPath, options = {}) {
   }
 
   const schema = [];
-  for (let index = 0; index < MARKERPATCH_ACHIEVEMENT_COUNT; index += 1) {
+  const english = localizedRows.get("english");
+  for (let index = 0; index < english.length; index += 1) {
     const displayName = {};
     const description = {};
     for (const [language, rows] of localizedRows.entries()) {
-      displayName[language] = rows[index].displayName;
-      description[language] = rows[index].description;
+      displayName[language] = (rows[index] || english[index]).displayName;
+      description[language] = (rows[index] || english[index]).description;
     }
     const entry = {
-      hidden: index >= 1 && index <= 15 ? 1 : 0,
+      hidden: MARKERPATCH_SECRET_INDICES.has(index) ? 1 : 0,
       displayName,
       description,
       icon: `img/${index}.png`,
@@ -353,11 +363,15 @@ function computeMarkerPatchResourceFingerprint(rootPath) {
   const detection = detectMarkerPatchRoot(rootPath);
   if (!detection.detected) return "";
   const hash = crypto.createHash("sha256");
+  hash.update("markerpatch-ordinal-layout-v2");
   const candidates = [detection.paths.ini, detection.paths.executable];
   for (const fileCode of Object.keys(MARKERPATCH_LANGUAGE_FILES)) {
     candidates.push(path.join(detection.paths.textDir, `${fileCode}.txt`));
   }
-  for (let index = 0; index < MARKERPATCH_ACHIEVEMENT_COUNT; index += 1) {
+  const count = parseMarkerPatchLanguageFile(
+    path.join(detection.paths.textDir, "en.txt"),
+  ).length;
+  for (let index = 0; index < count; index += 1) {
     candidates.push(path.join(detection.paths.imagesDir, `${index}.png`));
   }
 
@@ -418,10 +432,10 @@ function chooseMarkerPatchConfigPath(configsDir) {
   throw new Error("Could not allocate a MarkerPatch config filename.");
 }
 
-function copyMarkerPatchImages(imagesDir, schemaDir) {
+function copyMarkerPatchImages(imagesDir, schemaDir, count) {
   const targetImagesDir = path.join(schemaDir, "img");
   fs.mkdirSync(targetImagesDir, { recursive: true });
-  for (let index = 0; index < MARKERPATCH_ACHIEVEMENT_COUNT; index += 1) {
+  for (let index = 0; index < count; index += 1) {
     const source = path.join(imagesDir, `${index}.png`);
     const destination = path.join(targetImagesDir, `${index}.png`);
     const temporary = path.join(
@@ -484,7 +498,9 @@ function ensureMarkerPatchConfig(options = {}) {
       schemaLanguages: requestedSchemaLanguages,
     });
     fs.mkdirSync(schemaDir, { recursive: true });
-    copyMarkerPatchImages(built.detection.paths.imagesDir, schemaDir);
+    copyMarkerPatchImages(
+      built.detection.paths.imagesDir, schemaDir, built.schema.length,
+    );
     writeJsonAtomicSync(schemaPath, built.schema);
     languages = built.languages;
   }
@@ -494,7 +510,7 @@ function ensureMarkerPatchConfig(options = {}) {
     name: destination.name,
     displayName: MARKERPATCH_CONFIG_NAME,
     appid: MARKERPATCH_APP_ID,
-    platform: MARKERPATCH_PLATFORM,
+    platform: "pcports",
     metadata_platform: "steam",
     config_path: schemaDir,
     save_path: stateFile ? path.dirname(stateFile) : "",
@@ -512,6 +528,9 @@ function ensureMarkerPatchConfig(options = {}) {
       type: "local-mod",
       provider: MARKERPATCH_PROVIDER,
       version: 1,
+      achievement_count: parseMarkerPatchLanguageFile(
+        path.join(detection.paths.textDir, "en.txt"),
+      ).length,
       game_path: detection.paths.root,
       state_file: stateFile,
     },
@@ -536,15 +555,7 @@ function ensureMarkerPatchConfig(options = {}) {
 }
 
 function isMarkerPatchConfig(config) {
-  const provider = String(
-    config?.achievement_source?.provider || config?.achievement_provider || "",
-  )
-    .trim()
-    .toLowerCase();
-  return (
-    String(config?.platform || "").trim().toLowerCase() ===
-      MARKERPATCH_PLATFORM || provider === MARKERPATCH_PROVIDER
-  );
+  return integrationPlatform(config) === MARKERPATCH_PLATFORM;
 }
 
 function getMarkerPatchGamePath(config) {

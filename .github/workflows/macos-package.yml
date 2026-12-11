@@ -1,0 +1,63 @@
+name: macOS packages
+on:
+  workflow_dispatch: null
+  workflow_call:
+    inputs:
+      ref:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  package:
+    name: macOS ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x64
+    env:
+      ACHIEVEMENTS_MACOS_SIGNING: ${{ vars.MACOS_SIGNING_ENABLED == 'true' && 'developer-id' || 'adhoc' }}
+      CSC_IDENTITY_AUTO_DISCOVERY: ${{ vars.MACOS_SIGNING_ENABLED == 'true' && 'true' || 'false' }}
+      CSC_LINK: ${{ secrets.CSC_LINK }}
+      CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: "24"
+          cache: npm
+      - name: Verify package inputs
+        run: node build/release-preflight.js
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - run: npm ci --include=dev --include=optional
+      - name: Package macOS application
+        env:
+          LOGGER_DIR: ${{ runner.temp }}/achievements-build-logs
+        run: npm run dist:mac -- --arch=${{ matrix.arch }}
+      - name: Verify DMG, ZIP and executable architecture
+        run: node build/verify-platform-package.js darwin ${{ matrix.arch }}
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: Achievements-macos-${{ matrix.arch }}
+          if-no-files-found: error
+          path: |
+            dist/*-mac-${{ matrix.arch }}.dmg
+            dist/*-mac-${{ matrix.arch }}.zip
+            dist/*.blockmap
+            dist/*-mac.yml
+            dist/release-darwin-${{ matrix.arch }}.json
+          retention-days: 7

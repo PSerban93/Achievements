@@ -2,7 +2,7 @@
 
 const fs = require("fs").promises;
 const path = require("path");
-const key = value => path.resolve(value).toLowerCase();
+const key = value => process.platform === "win32" ? path.resolve(value).toLowerCase() : path.resolve(value);
 const inside = (root, file) => key(file) === key(root) || key(file).startsWith(key(root) + path.sep);
 const signature = info => `${info.mtimeMs}:${info.ctimeMs}:${info.size}:${info.ino}`;
 

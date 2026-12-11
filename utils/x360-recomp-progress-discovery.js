@@ -6,6 +6,7 @@ const chokidar = require("chokidar");
 const { Worker } = require("node:worker_threads");
 const state = require("./x360-recomp-state");
 const { inside } = require("./x360-recomp-discovery");
+const launcherInstallation = require("./recomp-launcher-installation");
 
 // One discovery watcher for all imported games awaiting a source. It does not
 // generate configs or invoke the generic Steam/Uplay/GOG/Epic cascade.
@@ -16,10 +17,15 @@ function createProgressDiscovery(options) {
   const blocked = (file) => options.isBlocked?.(file) === true;
   const unresolved = () => [...records.values()].filter((record) => !state.hasConfirmedProgress(record.config) &&
     !/ambiguous/i.test(record.config.x360_recomp_progress_reason || ""));
-  const rootsFor = (record) => [record.config.x360_recomp_install_root, options.documentsPath,
+  const declaredRoots = (config) => config.x360_recomp_declared_sources ? config.x360_recomp_declared_sources.map(source => source.directory) :
+    config.x360_recomp_declared_roots?.length ? config.x360_recomp_declared_roots : [options.documentsPath];
+  const rootsFor = (record) => (record.config.x360_recomp_adapter === "evac" ?
+    [require("./x360-recomp-evac").profileRoot(record.config),
+      ...Object.values(record.config.x360_recomp_progress || {}).flatMap(entry => entry.file ? [path.dirname(entry.file)] : [])] :
+    [record.config.x360_recomp_install_root, ...declaredRoots(record.config),
     ...(record.config.x360_recomp_discovery_roots || []),
     ...Object.values(record.config.x360_recomp_progress || {}).flatMap((entry) =>
-      [entry.directory, entry.file && path.dirname(entry.file)])].filter((file) => file && !blocked(file));
+      [entry.directory, entry.file && path.dirname(entry.file)])]).filter((file) => file && !blocked(file));
   const cachePath = (file) => [...records.values()].some(({ config }) => {
     const root = config.x360_recomp_install_root;
     return root && inside(root, file) && /(?:^|[\\/])(?:cache|shader_cache|shaders)(?:[\\/]|$)/i.test(path.relative(root, file));
@@ -57,7 +63,9 @@ function createProgressDiscovery(options) {
   }
   async function readCandidate(file, configName, live = true) {
     if (stopped || blocked(file)) return;
-    const candidates = configName ? [records.get(configName)].filter(Boolean) : unresolved();
+    const candidates = (configName ? [records.get(configName)].filter(Boolean) : unresolved()).filter(({ config }) =>
+      config.x360_recomp_declared_sources ? config.x360_recomp_declared_sources.some(source => launcherInstallation.sourceMatches(source, file)) :
+        !config.x360_recomp_declared_roots?.length || config.x360_recomp_declared_roots.some(root => inside(root, file)));
     if (!candidates.length) return;
     try {
       const declarations = candidates.flatMap(({ config }) => Object.entries(config.x360_recomp_progress || {}).filter(([, entry]) =>
@@ -70,6 +78,7 @@ function createProgressDiscovery(options) {
       const item = await request({ file, explicit: declarations.length === 1 ? declarations[0] : null, implicitOwner });
       if (!item || stopped || blocked(file)) return;
       let matches = candidates.filter(({ config }) => config.appid === item.id &&
+        (!config.x360_recomp_declared_roots?.length || config.x360_recomp_declared_roots.some(dir => inside(dir, file))) &&
         (configName || rootsFor({ config }).some((root) => inside(root, file))));
       // Multiple installations with the same TitleID require concrete path
       // ownership. A save somewhere in Documents alone cannot disambiguate.
@@ -81,6 +90,16 @@ function createProgressDiscovery(options) {
       }
       const record = matches[0];
       if (records.get(record.config.name) !== record) return;
+      if (record.config.x360_recomp_adapter === "cogbox") {
+        const profile = require("./x360-recomp-cogbox").profileForFile(record.config, file);
+        if (!profile) return;
+        item.profile = profile; item.userRoot = path.dirname(path.dirname(file));
+      }
+      if (record.config.x360_recomp_adapter === "evac") {
+        const profile = require("./x360-recomp-evac").profileForFile(record.config, file);
+        if (!profile) return;
+        item.profile = profile; item.userRoot = path.dirname(path.dirname(file));
+      }
       if (record.config.x360_recomp_adapter === "reblue" && item.format === "toml") {
         const relative = path.relative(path.join(record.config.x360_recomp_install_root, "profiles"), file).split(path.sep);
         if (relative.length !== 3 || relative[1].toLowerCase() !== "achievements" || !state.validProfile(relative[0])) return;
@@ -157,7 +176,8 @@ function createProgressDiscovery(options) {
         return;
       }
       const old = records.get(config.name);
-      const signature = JSON.stringify([config.x360_recomp_progress, config.x360_recomp_discovery_roots]);
+      const signature = JSON.stringify([config.x360_recomp_progress, config.x360_recomp_discovery_roots,
+        config.x360_recomp_declared_roots, config.x360_recomp_declared_sources]);
       if (old?.signature === signature) { old.config = config; return; }
       records.set(config.name, { config, signature, since: old?.since || Math.floor(Date.now() / 1000) });
       schedule();

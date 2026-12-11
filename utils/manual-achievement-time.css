@@ -1,0 +1,16 @@
+.manual-unlock-time { margin: 14px 0; color: inherit; color-scheme: dark; }
+:root:is([data-theme="light"], [data-theme="metro"], [data-theme="aero"]) .manual-unlock-time { color-scheme: light; }
+.manual-unlock-time [hidden] { display: none !important; }
+.manual-unlock-time-modes { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.manual-unlock-time button { font: inherit; color: inherit; border: 1px solid currentColor; border-radius: 6px; padding: 6px 10px; background: transparent; cursor: pointer; }
+.manual-unlock-time button[aria-pressed="true"] { background: var(--dracula-current-line, #44475a); color: var(--dracula-foreground, #f8f8f2); border-color: var(--dracula-purple, #bd93f9); }
+.manual-unlock-time-fields { display: flex; flex-wrap: wrap; gap: 12px; }
+.manual-unlock-time .manual-unlock-time-fields > label { display: flex; flex-direction: column; gap: 5px; flex: 1 1 140px; min-width: 0; color: inherit; }
+.manual-unlock-time input { box-sizing: border-box; width: 100%; padding: 8px; font: inherit; color: inherit; background: transparent; border: 1px solid currentColor; border-radius: 6px; color-scheme: inherit; }
+.manual-unlock-time p { font-size: .9em; margin: 10px 0; }
+.manual-unlock-time-error { color: var(--dracula-red, #ff5555); }
+.manual-unlock-time-steppers { width: 100%; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.manual-unlock-time-step > span { display: block; font-size: 12px; margin-bottom: 4px; }
+.manual-unlock-time-step > div { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+.manual-unlock-time-step output { font-variant-numeric: tabular-nums; min-width: 2ch; text-align: center; }
+.manual-unlock-time-step button { padding: 5px 8px; }

@@ -1,7 +1,7 @@
 "use strict";
 
-// A bounded data reader for CPython 3.12 / PyInstaller archives. No Python VM,
-// imports, native code objects, or launcher commands are executed here.
+// A bounded data reader for CPython/PyInstaller archives. Python 3.12 supports
+// path analysis; 3.14 is opt-in, literal metadata only. No Python code executes.
 const fs = require("fs");
 const zlib = require("zlib");
 const MAX = 8 * 1024 * 1024;
@@ -42,6 +42,10 @@ class Reader {
         const key = this.read(depth + 1); if (key === NONE) break;
         value.set(key, this.read(depth + 1));
       }
+    } else if (type === ":") {
+      // Python 3.14 stores constant slices as data. Never apply the slice.
+      value = { kind: "slice" }; if (flagged) this.refs[ref] = value;
+      for (const name of ["start", "stop", "step"]) value[name] = this.read(depth + 1);
     } else if (type === "c") {
       value = { kind: "code" }; if (flagged) this.refs[ref] = value;
       for (const name of ["argc", "posonly", "kwonly", "stacksize", "flags"]) value[name] = this.int();
@@ -64,7 +68,7 @@ function inflate(bytes, expected) {
   if (expected !== undefined && value.length !== expected) throw new Error("Python archive entry size mismatch");
   return value;
 }
-function archive(file) {
+function archive(file, { dataOnly = false } = {}) {
   const stat = fs.lstatSync(file);
   if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 32 * 1024 * 1024) return null;
   const bytes = fs.readFileSync(file), at = bytes.lastIndexOf(Buffer.from([77, 69, 73, 12, 11, 10, 11, 14]));
@@ -72,7 +76,7 @@ function archive(file) {
   if (at + 88 > bytes.length) throw new Error("Truncated PyInstaller header");
   const size = bytes.readUInt32BE(at + 8), offset = bytes.readUInt32BE(at + 12), length = bytes.readUInt32BE(at + 16);
   const version = bytes.readUInt32BE(at + 20), start = at + 88 - size;
-  if (version !== 312) throw new Error(`Unsupported PyInstaller Python version ${version}`);
+  if (version !== 312 && !(dataOnly && version === 314)) throw new Error(`Unsupported PyInstaller Python version ${version}`);
   if (start < 0 || length > 1024 * 1024 || offset + length > size - 88) throw new Error("Invalid PyInstaller table bounds");
   const toc = bytes.subarray(start + offset, start + offset + length), entries = new Map();
   for (let pos = 0; pos < toc.length;) {
@@ -92,7 +96,8 @@ function archive(file) {
   const pyzs = [...entries.values()].filter((entry) => entry.type === "z");
   if (pyzs.length !== 1) throw new Error("Unsupported PyInstaller module layout");
   const pyz = extract(pyzs[0]);
-  if (pyz.length < 12 || pyz.subarray(0, 8).toString("hex") !== "50595a00cb0d0d0a") throw new Error("Unsupported Python bytecode version");
+  const signature = version === 314 ? "50595a002b0e0d0a" : "50595a00cb0d0d0a";
+  if (pyz.length < 12 || pyz.subarray(0, 8).toString("hex") !== signature) throw new Error("Unsupported Python bytecode version");
   const tableAt = pyz.readUInt32BE(8);
   if (tableAt < 12 || tableAt >= pyz.length) throw new Error("Invalid Python module table");
   const rows = new Reader(pyz.subarray(tableAt)).read();

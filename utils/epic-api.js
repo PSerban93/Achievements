@@ -9,8 +9,8 @@ const EPIC_PUBLIC_ACHIEVEMENTS_BASE =
   "https://api.epicgames.dev/epic/achievements/v1/public/achievements";
 const EPIC_LIBRARY_ASSETS_URL =
   "https://library-service.live.use1a.on.epicgames.com/library/api/public/items";
-const EPIC_ECOM_ENTITLEMENTS_BASE =
-  "https://api.epicgames.dev/epic/ecom/v4/identities";
+const EPIC_LAUNCHER_ENTITLEMENTS_BASE =
+  "https://entitlement-public-service-prod08.ol.epicgames.com/entitlement/api/account";
 const EPIC_CATALOG_BASE_URL =
   "https://catalog-public-service-prod06.ol.epicgames.com/catalog/api/shared/namespace";
 
@@ -256,13 +256,13 @@ async function fetchEpicEntitlementsPage(options = {}) {
       ? Math.max(1, Math.min(1000, Number(options.count)))
       : 1000;
   const res = await axios.get(
-    `${EPIC_ECOM_ENTITLEMENTS_BASE}/${encodeURIComponent(
+    `${EPIC_LAUNCHER_ENTITLEMENTS_BASE}/${encodeURIComponent(
       accountId,
     )}/entitlements`,
     {
       timeout: timeoutMs,
       responseType: "json",
-      validateStatus: (status) => status >= 200 && status < 500,
+      validateStatus: (status) => status >= 200 && status < 600,
       headers: {
         Accept: "application/json",
         "User-Agent": "EpicGamesLauncher",
@@ -281,7 +281,22 @@ async function fetchEpicEntitlementsPage(options = {}) {
     },
   );
   if (res.status >= 400) {
-    throw new Error(`Epic entitlements ${res.status}`);
+    // Retain Epic's diagnostic without keeping the response/request object,
+    // which can carry authorization headers or echoed credentials.
+    const body = res.data && typeof res.data === "object" ? res.data : {};
+    const clean = value => {
+      if (typeof value !== "string") return null;
+      const token = String(options?.accessToken || "").trim();
+      const text = token ? value.split(token).join("[redacted]") : value;
+      return text.replace(/\bBearer\s+[A-Za-z0-9._~+\/-]+=*/gi, "Bearer [redacted]")
+        .replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 1000);
+    };
+    const epicErrorCode = clean(body.errorCode);
+    const epicErrorMessage = clean(body.errorMessage || body.message || body.error_description);
+    throw createEpicApiError(`Epic entitlements ${res.status}${epicErrorCode ? ` [${epicErrorCode}]` : ""}${epicErrorMessage ? `: ${epicErrorMessage}` : ""}`, {
+      status: res.status, endpoint: EPIC_LAUNCHER_ENTITLEMENTS_BASE, epicErrorCode, epicErrorMessage,
+      numericErrorCode: body.numericErrorCode != null && Number.isFinite(Number(body.numericErrorCode)) ? Number(body.numericErrorCode) : null,
+    });
   }
   const payload = res?.data || {};
   const entitlements = normalizeRows(
@@ -576,7 +591,7 @@ async function fetchEpicPlayerAchievements(
 
 module.exports = {
   EPIC_GRAPHQL_URL,
-  EPIC_ECOM_ENTITLEMENTS_BASE,
+  EPIC_LAUNCHER_ENTITLEMENTS_BASE,
   normalizeRows,
   fetchEpicEntitlements,
   fetchEpicEntitlementsPage,

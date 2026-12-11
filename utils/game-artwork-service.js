@@ -4,10 +4,12 @@ const fs = require("fs"), path = require("path");
 const storage = require("./game-artwork-storage");
 const { createLogger } = require("./logger");
 function createService({ providers = require("./game-artwork-providers").createProviders(), processImage, measure,
-  load = async candidate => candidate.file ? fs.promises.readFile(candidate.file) : require("./game-artwork-http").download(candidate.url),
+  load = async (candidate, options) => candidate.file ? fs.promises.readFile(candidate.file, options) : require("./game-artwork-http").download(candidate.url, options),
   onSaved = () => {}, logger = createLogger("covers") } = {}) {
   const jobs = new Map(), epochs = new Map(), failures = new Map();
   const validFiles = new Map();
+  const requests = new Set();
+  const cancelled = type => ({ ok: false, type, code: "config-unavailable", cancelled: true, skipped: true });
   let active = 0, automaticActive = 0; const waiters = [];
   function pump() {
     while (active < 3) {
@@ -18,7 +20,16 @@ function createService({ providers = require("./game-artwork-providers").createP
       Promise.resolve().then(item.run).then(item.resolve, item.reject).finally(() => { active--; if (!item.manual) automaticActive--; pump(); });
     }
   }
-  const limited = (run, manual) => new Promise((resolve, reject) => { waiters.push({ run, manual, resolve, reject }); pump(); });
+  const limited = (run, manual, signal, type) => new Promise((resolve, reject) => {
+    const onAbort = () => {
+      const index = waiters.indexOf(item);
+      if (index >= 0) { waiters.splice(index, 1); resolve(cancelled(type)); }
+    };
+    const item = { run: () => { signal.removeEventListener("abort", onAbort); return run(); }, manual, resolve, reject };
+    if (signal.aborted) { resolve(cancelled(type)); return; }
+    signal.addEventListener("abort", onAbort, { once: true });
+    waiters.push(item); pump();
+  });
   async function validExisting(file, type) {
     if (!file) return false;
     try {
@@ -37,6 +48,8 @@ function createService({ providers = require("./game-artwork-providers").createP
     return "";
   }
   async function one(context, type, options, memo) {
+    const isCurrent = () => !options.signal.aborted && (!context.isCurrent || context.isCurrent());
+    if (!isCurrent()) return cancelled(type);
     const { config } = context, dir = storage.directory(context), manual = options.manual === true;
     const previousSelection = storage.selection(dir, type);
     let repair = options.repair === true && !manual && previousSelection?.manual === true;
@@ -49,6 +62,7 @@ function createService({ providers = require("./game-artwork-providers").createP
     let epoch = epochs.get(identity) || 0;
     if (manual) { epoch++; epochs.set(identity, epoch); }
     const customPath = await custom(config, type);
+    if (!isCurrent()) return cancelled(type);
     if (customPath) return Promise.resolve({ ok: !manual, type, path: customPath, existing: true, code: "custom-image-active" });
     const current = storage.existingAt(dir, storage.basename(config, type));
     if (!manual && !options.force && await validExisting(current, type)) return { ok: true, type, path: current, existing: true };
@@ -60,28 +74,34 @@ function createService({ providers = require("./game-artwork-providers").createP
       if (source !== "automatic" && !choices.some(item => item.id === source)) return { ok: false, type, source, code: "source-unsupported", skipped: true };
     }
     if (!manual && !options.force && failures.get(identity) > Date.now()) return Promise.resolve({ ok: false, type, code: "retry-later" });
-    const key = JSON.stringify([identity, source, manual, epoch]);
+    const key = JSON.stringify([identity, source, manual, epoch, context.configFile || ""]);
     if (jobs.has(key)) return jobs.get(key);
     const job = limited(async () => {
-      const canPublish = () => (epochs.get(identity) || 0) === epoch && (!repair || storage.selection(dir, type)?.updatedAt === previousSelection.updatedAt);
+      const canPublish = () => isCurrent() && (epochs.get(identity) || 0) === epoch && (!repair || storage.selection(dir, type)?.updatedAt === previousSelection.updatedAt);
       let error = "No image was available from this source";
       for (const choice of source === "automatic" ? choices : choices.filter(item => item.id === source)) {
+        if (!isCurrent()) return cancelled(type);
         if (!canPublish()) return { ok: false, type, code: "superseded" };
         let candidates;
         try { candidates = await providers.candidates(context, type, choice.id, memo); }
-        catch (e) { error = e.message; logger.info("artwork:source-miss", { platform: config.platform, appid: config.appid, type, source: choice.id, error }); continue; }
+        catch (e) { if (!isCurrent()) return cancelled(type); error = e.message; logger.info("artwork:source-miss", { platform: config.platform, appid: config.appid, type, source: choice.id, error }); continue; }
+        if (!isCurrent()) return cancelled(type);
         for (const entry of candidates || []) {
           try {
             const resolved = typeof entry === "function" ? await entry() : entry;
+            if (!isCurrent()) return cancelled(type);
             const candidate = typeof resolved === "string" ? { url: resolved } : resolved;
             if (!candidate?.file && !/^https?:\/\//i.test(candidate?.url || "")) continue;
             if (candidate.file && fs.statSync(candidate.file).size > 40 * 1024 * 1024) throw new Error("image-too-large");
-            const buffer = Buffer.from(await load(candidate));
+            const buffer = Buffer.from(await load(candidate, { signal: options.signal }));
+            if (!isCurrent()) return cancelled(type);
             if (!buffer.length || buffer.length > 40 * 1024 * 1024) throw new Error("image-too-large-or-empty");
             const extension = storage.signature(buffer); if (!extension) throw new Error("unsupported-image-format");
             const processed = await processImage(buffer, extension, type, config);
+            if (!isCurrent()) return cancelled(type);
             const result = await storage.publish({ dir, base: storage.basename(config, type), type, buffer: processed.buffer,
               extension: processed.extension, source: choice.id, url: candidate.url || "", manual: manual || repair, canPublish });
+            if (!isCurrent()) return cancelled(type);
             if (result.ok) {
               failures.delete(identity);
               logger.info("artwork:saved", { platform: config.platform, appid: config.appid, type, source: choice.id, path: result.path, manual, repair, existing: result.existing === true });
@@ -89,25 +109,40 @@ function createService({ providers = require("./game-artwork-providers").createP
             }
             return { ...result, type, source: result.source || choice.id };
           } catch (e) {
+            if (!isCurrent()) return cancelled(type);
             error = e.message; logger.info("artwork:candidate-miss", { platform: config.platform, appid: config.appid, type, source: choice.id, error });
           }
         }
       }
+      if (!isCurrent()) return cancelled(type);
       if (!manual) {
         if (failures.size >= 256) failures.delete(failures.keys().next().value);
         failures.set(identity, Date.now() + 120000);
       }
       logger.warn("artwork:failed", { platform: config.platform, appid: config.appid, type, source, manual, error });
       return { ok: false, type, source, code: "download-failed", error };
-    }, manual).finally(() => jobs.delete(key));
+    }, manual, options.signal, type).finally(() => jobs.delete(key));
     jobs.set(key, job); return job;
   }
-  return { list: providers.list, async ensure(context, options = {}) {
+  return { list: providers.list,
+    async cancelConfig(configFile) {
+      const matching = [...requests].filter(request => request.context.configFile && path.resolve(request.context.configFile) === path.resolve(configFile));
+      for (const request of matching) request.controller.abort();
+      await Promise.allSettled(matching.map(request => request.done));
+    },
+    async ensure(context, options = {}) {
     storage.directory(context);
     const types = options.type === "all" ? storage.TYPES : [options.type || "cover"];
     if (types.some(type => !storage.TYPES.includes(type))) throw new Error("invalid-artwork-type");
-    const memo = new Map(), results = await Promise.all(types.map(type => one(context, type, options, memo)));
-    return { ok: results.every(item => item.ok), partial: results.some(item => item.ok) && results.some(item => !item.ok), results };
+    const controller = new AbortController(), request = { context, controller };
+    request.done = Promise.resolve().then(async () => {
+      const memo = new Map(), results = await Promise.all(types.map(type => one(context, type, { ...options, signal: controller.signal }, memo)));
+      if (controller.signal.aborted || (context.isCurrent && !context.isCurrent())) return { ok: false, cancelled: true, results: types.map(cancelled) };
+      return { ok: results.every(item => item.ok), partial: results.some(item => item.ok) && results.some(item => !item.ok), results };
+    });
+    requests.add(request);
+    try { return await request.done; }
+    finally { requests.delete(request); }
   } };
 }
 let singleton;

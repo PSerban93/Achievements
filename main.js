@@ -1,3 +1,8 @@
+const { groupPlatform, integrationPlatform, isGroupedIntegration, isPcPortConfig } = require("./utils/config-platform-groups");
+if (process.env.ACHIEVEMENTS_THUMBNAIL_HELPER === "1") {
+  require("./utils/capture-thumbnail-host");
+  return;
+}
 if (process.env.ACHIEVEMENTS_BROWSER_HELPER === "1") {
   require("./utils/electron-browser-host");
   return;
@@ -12,15 +17,34 @@ const {
   screen,
   globalShortcut,
   Tray,
+  Menu,
   shell,
+  clipboard,
   Notification,
   nativeImage,
   utilityProcess,
 } = require("electron");
+let configMetadataCatalog = null;
+ipcMain.handle("dashboard:window-visible", event =>
+  !!mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents &&
+  mainWindow.isVisible() && !mainWindow.isMinimized());
+const NotificationLifecycle = require("./utils/notification-lifecycle");
+ipcMain.on("notification-animation-started", (event, details = {}) => {
+  NotificationLifecycle.fromEvent(event, details.token)?.start(details.token);
+});
+ipcMain.on("notification-content-visible", (event, details = {}) => {
+  NotificationLifecycle.fromEvent(event, details.token)?.painted(details);
+});
+ipcMain.on("notification-render-failed", (event, details = {}) => {
+  NotificationLifecycle.fromEvent(event, details.token)?.fail("preset-render-failed", { error: String(details.error || "").slice(0, 500) });
+});
+if (require("./utils/linux-session").configureLinuxSession(app) === false) return;
+if (process.platform === "linux") require("./utils/browser-launch-policy").captureLinuxBrowserArgs(app.commandLine);
 process.env.ACHIEVEMENTS_ELECTRON_EXECUTABLE = process.execPath;
 const x360Recomp = require("./utils/x360-recomp-state");
 const ps4Recomp = require("./utils/ps4-recomp");
 const pcPorts = require("./utils/pc-ports");
+const fh2Achievements = require("./utils/fh2-achievements");
 const ps3Recomp = require("./utils/ps3-recomp");
 const x360RecompArt = require("./utils/x360-recomp-art");
 const kytyTrophy = require("./utils/kytyps5-trophy");
@@ -47,10 +71,90 @@ app.setName("Achievements");
 if (process.platform === "win32") {
   app.setAppUserModelId("com.achievements.app");
 }
+if (process.platform === "linux") app.setDesktopName(require("./package.json").desktopName);
 const { spawn, fork, execFile, spawnSync } = require("child_process");
 const { Worker } = require("worker_threads");
 const { watchGenerationProcess } = require("./utils/generation-process-timeout");
 const path = require("path");
+const { getPlatformCapabilities } = require("./utils/platform-capabilities");
+function onLinuxWillQuit(task) {
+  if (process.platform === "linux") require("./utils/linux-quit-tasks").registerQuitTask(app, task);
+}
+ipcMain.handle("platform:capabilities", () => getPlatformCapabilities());
+ipcMain.handle("platform:prepare-capture", async event => {
+  if (process.platform !== "linux" || event.senderFrame !== event.sender.mainFrame || !/\/index\.html(?:[?#]|$)/.test(event.sender.getURL())) return { ok: false };
+  if(getPlatformCapabilities().nativeRecorder){try{await prepareLinuxScreenshotSource();return {ok:true};}catch(error){return {ok:false,error:error.message};}}
+  const temporary = path.join(app.getPath("temp"), `Achievements-capture-permission-${crypto.randomUUID()}.png`);
+  try { await captureFullScreenShotInWorker(temporary, { timeoutMs: 20_000 }); return { ok: true }; }
+  catch (error) { return { ok: false, error: error.message }; }
+  finally { await fs.promises.rm(temporary, { force: true }).catch(() => {}); }
+});
+let linuxTrayHost = null;
+let deckyBridge = null;
+let linuxRecorderCheck = null;
+let linuxRecorderSync = Promise.resolve();
+let linuxRecorderWarning = { key: "", at: 0 };
+let linuxScreenshotController = null;
+let linuxRecorderTestFile = "";
+let macRecorderSync = Promise.resolve();
+const macRecorderSetup = process.platform === "darwin" ? require("./utils/macos-recording-ipc").register({
+  ipcMain, app, shell, getWindow: () => mainWindow, getController: () => achievementRecorderController,
+  isQuitting: () => isQuitting,
+  options: () => ({ appDir: path.join(__dirname, "utils"), resourcesPath: process.resourcesPath, userDataDir: app.getPath("userData"),
+    getMonitor: () => notificationDisplays.resolve(cachedPreferences.notificationMonitorId || ""), getPreferences: () => cachedPreferences }),
+  log: (level, name, data) => recordLogger[level](name, data),
+  onReady: () => syncAchievementRecorderState("macos-capture-settings-check"),
+}) : null;
+async function prepareLinuxScreenshotSource() {
+  if(achievementRecorderController?.ready)return true;
+  if(linuxRecorderCheck)throw Error("A capture setup request is already pending");
+  if(!linuxScreenshotController){
+    linuxScreenshotController=new (require("./utils/linux-recorder").LinuxRecorderController)({appDir:path.join(__dirname,"utils"),resourcesPath:process.resourcesPath,
+      userDataDir:app.getPath("userData"),bufferDir:path.join(app.getPath("temp"),"Achievements-screenshot-source"),captureOnly:true,
+      getMonitor:()=>notificationDisplays.resolve(cachedPreferences.notificationMonitorId||""),getPreferences:()=>cachedPreferences});
+    linuxScreenshotController.on("recorder-error",error=>recordLogger.warn("linux-screenshot:source-unavailable",{error:error.message}));
+  }
+  await linuxScreenshotController.setMonitor(notificationDisplays.resolve(cachedPreferences.notificationMonitorId||"").captureId);
+  return linuxScreenshotController.setEnabled(true,"screen-capture-setup");
+}
+const linuxRecorderCheckAbort = process.platform === "linux" ? new AbortController() : null;
+if (process.platform === "linux") {
+  const validSender = event => event.sender === mainWindow?.webContents && event.senderFrame === event.sender.mainFrame;
+  ipcMain.handle("platform:recorder-check", async (event,payload={}) => {
+    if (!validSender(event) || isQuitting) return {ok:false,code:"invalid-sender"};
+    if (achievementRecorderController?.status.running) {
+      if(payload.recordTest){
+        const result={ok:false,code:"recorder-session-active"};
+        recordLogger.warn("linux-recorder:settings-check",{...result,recordTest:true});
+        return result;
+      }
+      return {ok:achievementRecorderController.ready,...achievementRecorderController.captureInfo};
+    }
+    if (linuxRecorderCheck) return {ok:false,code:"capture-permission-pending"};
+    linuxRecorderCheck = require("./utils/linux-recorder").checkRecorder({appDir:path.join(__dirname,"utils"),resourcesPath:process.resourcesPath,userDataDir:app.getPath("userData"),
+      getMonitor:()=>notificationDisplays.resolve(cachedPreferences.notificationMonitorId||""),getPreferences:()=>cachedPreferences,recordTest:payload.recordTest===true,signal:linuxRecorderCheckAbort.signal});
+    try {
+      const result=await linuxRecorderCheck;
+      if(result.testFile){linuxRecorderTestFile=result.testFile;result.testPath=result.testFile;result.testUrl=pathToFileURL(result.testFile).toString();delete result.testFile;}
+      recordLogger[result.ok?"info":"warn"]("linux-recorder:settings-check",{...result,testUrl:undefined,recordTest:payload.recordTest===true});
+      return result;
+    } finally {linuxRecorderCheck=null;}
+  });
+  ipcMain.handle("platform:recorder-test-reveal", event => {
+    if (!validSender(event) || isQuitting || !linuxRecorderTestFile) return {ok:false,code:"test-recording-unavailable"};
+    try {
+      if (!fs.lstatSync(linuxRecorderTestFile).isFile()) return {ok:false,code:"test-recording-unavailable"};
+      shell.showItemInFolder(linuxRecorderTestFile); return {ok:true};
+    } catch(error) {return {ok:false,code:error.code||"test-recording-unavailable",error:error.message};}
+  });
+  ipcMain.handle("platform:decky-status", event => validSender(event) ? {enabled:!!deckyBridge,ready:getLinuxDeckyNotifications().ready()} : {ready:false});
+  ipcMain.handle("platform:decky-test", event => {
+    if(!validSender(event)||!deckyBridge)return {ok:false};
+    const ok=getLinuxDeckyNotifications().show({displayName:"Achievements",description:tUi("platform.linux.connected",{},"Decky connected"),iconPath:ICON_PNG_PATH,isTest:true},{kind:"achievement",durationMs:4000});
+    return {ok};
+  });
+  onLinuxWillQuit(()=>{linuxRecorderCheckAbort.abort();linuxScreenshotController?.forceStop("quit");linuxScreenshotController?.child?.kill("SIGKILL");});
+}
 const fs = require("fs");
 const os = require("os");
 const crypto = require("crypto");
@@ -61,10 +165,13 @@ const chokidar = require("chokidar");
 const CRC32 = require("crc-32");
 const AdmZip = require("adm-zip");
 const SanPresetCapabilities = require("./utils/san-preset-capabilities");
+const SanCustomRuntime = require("./utils/san-custom-runtime");
+const SanSounds = require("./utils/san-sounds");
 const NativePresetDimensions = require("./utils/notification-preset-dimensions");
 const Dashboard3DSettings = require("./utils/dashboard-3d-settings");
 const DashboardExperienceSettings = require("./utils/dashboard-experience-settings");
 const NotificationPlacement = require("./utils/notification-placement");
+const NotificationSoundVolume = require("./utils/notification-sound-volume");
 const { parseProgressPreset, getProgressValues, installProgressNotificationRenderer } = require("./utils/notification-progress");
 const progressPresetWindows = new WeakSet();
 const { NotificationDisplayService } = require("./utils/notification-display");
@@ -169,6 +276,7 @@ const { PendingExternalReplay } = require("./utils/pending-external-replay");
 const { ReplayReadinessWarnings } = require("./utils/replay-readiness-warnings");
 const {
   validateAppIdDirectoryTarget,
+  collectShadPs4SaveDeletionFiles,
 } = require("./utils/config-deletion-paths");
 const {
   defaultSoundsFolder,
@@ -239,12 +347,12 @@ const {
 } = require("./utils/madnesspatch");
 const {
   isXLiveLessNessConfig,
-  listAllXLiveLessNessStateFiles,
   getXLiveLessNessProfileFromStatePath,
   normalizePathForComparison: normalizeXLiveLessNessPath,
-  readXLiveLessNessSnapshot,
   resolveXLiveLessNessConfigArgument,
 } = require("./utils/xlivelessness");
+const xliveSteamworks = require("./utils/xlive-steamworks");
+const localGfwl = require("./utils/local-gfwl-achievements");
 const {
   getFf7AchievementStateFile,
   isFf7AchievementDatConfig,
@@ -261,7 +369,9 @@ const {
 const {
   startPlaytimeLogWatcher,
   configurePlaytimePreferences,
+  isPlaytimeBootPending,
   flushPlaytimeSessions,
+  hasActivePlaytimeSession,
   rebasePlaytimeSession,
   cacheHeaderImage,
   redownloadHeaderImage,
@@ -281,6 +391,7 @@ const {
   pickPreferredUserBin,
   parseUserBinName,
 } = require("./utils/steam-appcache");
+const SteamOfficialNotifications = require("./utils/steam-official-notifications");
 const {
   listSteamLoginUsers,
   steamId64ToAccountId,
@@ -372,12 +483,149 @@ const {
   selectBestProcessConfigCandidate,
 } = require("./utils/process-config-match");
 
+const LinuxNotificationRouting = require("./utils/linux-notification-routing");
 const appLogger = createLogger("app");
 const notificationLogger = createLogger("notifications");
 const windowLogger = createLogger("windows");
+const linuxWindowDiagnostics = process.platform === "linux" ? require("./utils/linux-window-diagnostics").createDiagnostics({
+  getSession: () => require("./utils/linux-session").getLinuxSession(),
+  log: (event, data) => windowLogger.info(event, data), warn: (event, data) => windowLogger.warn(event, data),
+}) : null;
+let linuxSystemNotifications = null;
+let linuxDeckyNotifications = null;
+let deckyThumbnail;
+function getDeckyThumbnail(file) {
+  if (!deckyThumbnail) deckyThumbnail = require("./utils/decky-thumbnails").createThumbnails({nativeImage});
+  return deckyThumbnail(file);
+}
+function getLinuxDeckyNotifications() {
+  if (process.platform !== "linux") return null;
+  if (!linuxDeckyNotifications) linuxDeckyNotifications = require("./utils/decky-notifications").createDeckyNotifications({
+    localize: value => getSafeLocalizedText(value, selectedLanguage || "english"),
+    icon: value => {
+      const file = value.iconPath || resolveIconAbsolutePath(value.config_path, value.icon || value.icon_gray) || ICON_PNG_PATH;
+      const icon = nativeImage.createFromPath(file); return icon.isEmpty() ? "" : icon.resize({ width: 96, height: 96 }).toDataURL();
+    },
+    log: (event, fields) => notificationLogger.info(event, fields),
+    onClick: value => { const configName = value.configName || getNotificationConfigName(value); if (isNotificationClickRedirectEnabled() && configName) requestAppNavigation({configName, achievementId:value.name},{source:"decky-notification",showWindow:true}); },
+  });
+  return linuxDeckyNotifications;
+}
+function tryLinuxDeckyNotification(data, options) {
+  if (process.platform !== "linux" || data.usePresetLayout === true) return false;
+  const method = LinuxNotificationRouting.selected(data, cachedPreferences, options.kind, getPlatformCapabilities().gameMode);
+  if (method !== "decky") return false;
+  if (!cachedPreferences.deckyIntegrationEnabled || !getLinuxDeckyNotifications().ready()) {
+    notificationLogger.info("decky:notification:unavailable", {
+      reason: cachedPreferences.deckyIntegrationEnabled ? "frontend-not-connected" : "integration-disabled",
+      profile: data.notificationProfile || options.kind, test: data.isTest === true,
+    });
+    return false;
+  }
+  return getLinuxDeckyNotifications().show(data, options);
+}
+function recordLinuxNotification(data, at = Date.now()) {
+  if (process.platform !== "linux" || data.isTest || data.__linuxRecordRequested) return;
+  data.__linuxRecordRequested = true;
+  void captureAchievementUnlockRecord({ ...data, recordEventAtUnixMs: at });
+}
+function showLinuxSystemNotification(data, kind, onFinished, options = {}) {
+  if (process.platform === "linux" && ["achievement", "platinum"].includes(kind)) recordLinuxNotification(data);
+  if (!linuxSystemNotifications) {
+    linuxSystemNotifications = require("./utils/linux-notifications").createNotifications({ Notification,
+      localize: value => getSafeLocalizedText(value, selectedLanguage || "english"),
+      resolveIcon: value => value.iconPath || resolveIconAbsolutePath(value.config_path, value.icon || value.icon_gray) || ICON_PNG_PATH,
+      log: (event, fields) => notificationLogger.info(event, fields), warn: (event, fields) => notificationLogger.warn(event, fields),
+      onClick: value => { if (isNotificationClickRedirectEnabled() && value.configName) requestAppNavigation({ configName: value.configName, achievementId: value.name }, { source: "linux-system-notification", showWindow: true }); },
+    });
+  }
+  return linuxSystemNotifications.show(data, { kind, onFinished, ...options });
+}
+if (process.platform === "linux") {
+  onLinuxWillQuit(() => linuxSystemNotifications?.dispose());
+  onLinuxWillQuit(() => linuxDeckyNotifications?.dispose());
+} else {
+  app.once("will-quit", () => linuxSystemNotifications?.dispose());
+  app.once("will-quit", () => linuxDeckyNotifications?.dispose());
+}
 const overlayLogger = createLogger("overlay", {
   level: process.env.OVERLAY_LOG_LEVEL || "info",
 });
+const linuxOverlayInput = process.platform === "linux" ? require("./utils/linux-overlay-input").createOverlayInput({
+  getSession: () => require("./utils/linux-session").getLinuxSession(),
+  log: (event, data) => overlayLogger.info(event, data),
+  warn: (event, data) => overlayLogger.warn(event, data),
+}) : null;
+if (process.platform === "linux") onLinuxWillQuit(() => linuxOverlayInput?.dispose());
+const linuxOverlayInteraction = process.platform === "linux" ? require("./utils/linux-overlay-interaction").createInteraction({
+  getSession: () => require("./utils/linux-session").getLinuxSession(),
+  getBindings: () => getLinuxOverlayInteractionBindings(),
+  onStopped: reason => { if (overlayInteractive) setOverlayInteractive(false); },
+  onAction: action => handleLinuxOverlayInteractionAction(action),
+  onResizePointer: (token, pressed) => {
+    overlayWindowLayout?.moveResize(token);
+    if (!pressed) overlayWindowLayout?.endResize(token);
+  },
+  log: (event, data) => overlayLogger.info(event, data),
+  warn: (event, data) => overlayLogger.warn(event, data),
+}) : null;
+if (process.platform === "linux") onLinuxWillQuit(() => linuxOverlayInteraction?.dispose());
+const windowsOverlayResizePointer = process.platform === "win32" ? require("./utils/windows-overlay-resize-pointer").createTracker({
+  getWindow: () => overlayWindow,
+  getCursor: () => screen.getCursorScreenPoint(),
+  canTrack: () => overlayInteractive && isOverlayControllable(),
+  onMove: token => overlayWindowLayout?.moveResize(token),
+  onEnd: token => overlayWindowLayout?.endResize(token),
+  log: (event, data) => overlayLogger.info(event, data),
+  warn: (event, data) => overlayLogger.warn(event, data),
+}) : null;
+const linuxOverlayPlacement = process.platform === "linux" ? require("./utils/linux-overlay-placement").createPlacement({
+  getSession: () => require("./utils/linux-session").getLinuxSession(),
+  log: (event, data) => overlayLogger.info(event, data),
+  warn: (event, data) => overlayLogger.warn(event, data),
+}) : null;
+const linuxOverlayDrag = process.platform === "linux" ? require("./utils/linux-overlay-drag").createDrag({
+  getWindow: () => overlayWindow,
+  eligible: point => require("./utils/linux-session").getLinuxSession().windowControl && isOverlayDragEligible(point),
+  getCursor: () => screen.getCursorScreenPoint(),
+  getAnchor: window => overlayWindowLayout?.getPanelBounds() || window.getBounds(),
+  onStart: window => linuxOverlayPlacement?.cancel(window),
+  log: (event, data) => overlayLogger.info(event, data),
+}) : null;
+const macOverlayDrag = process.platform === "darwin" ? require("./utils/linux-overlay-drag").createDrag({
+  getWindow: () => overlayWindow, eligible: point => isOverlayDragEligible(point),
+  getCursor: () => screen.getCursorScreenPoint(),
+  getAnchor: window => overlayWindowLayout?.getPanelBounds() || window.getBounds(),
+  log: (event, data) => overlayLogger.info(event, { ...data, platform: "darwin" }),
+}) : null;
+if (process.platform === "darwin") {
+  ipcMain.handle("overlay:mac-drag:start", event => macOverlayDrag.start(event));
+  ipcMain.on("overlay:mac-drag:move", (event, token) => {
+    try { macOverlayDrag.move(event, token); }
+    catch (error) { macOverlayDrag.stop("error"); overlayLogger.warn("overlay:drag:failed", { error: error.message }); }
+  });
+  ipcMain.on("overlay:mac-drag:end", (event, token) => macOverlayDrag.end(event, token));
+  require("./utils/linux-quit-tasks").registerQuitTask(app, () => macOverlayDrag.stop("quit"));
+}
+if (process.platform === "linux") {
+  ipcMain.handle("overlay:drag:start", event => {
+    try { return linuxOverlayDrag?.start(event) ?? null; }
+    catch (error) { overlayLogger.warn("overlay:drag:failed", { error: error.message }); return null; }
+  });
+  ipcMain.on("overlay:drag:move", (event, token) => {
+    try { linuxOverlayDrag?.move(event, token); }
+    catch (error) { linuxOverlayDrag?.stop("error"); overlayLogger.warn("overlay:drag:failed", { error: error.message }); }
+  });
+  ipcMain.on("overlay:drag:end", (event, token) => linuxOverlayDrag?.end(event, token));
+  onLinuxWillQuit(() => linuxOverlayDrag?.stop("quit"));
+  ipcMain.on("overlay:input:renderer", (event, type) => {
+    if (process.platform !== "linux" || !overlayWindow || overlayWindow.isDestroyed() ||
+        event.sender !== overlayWindow.webContents || event.senderFrame !== event.sender.mainFrame ||
+        !overlayInteractive || !isOverlayControllable()) return;
+    linuxOverlayInput?.reportRendererInput(overlayWindow, type);
+    if (["pointerdown", "click", "wheel"].includes(type)) linuxOverlayInteraction?.activity(type);
+  });
+}
 const ipcLogger = createLogger("ipc");
 const uplayMappingLogger = createLogger("uplay-mapping");
 const uiLogger = createLogger("ui");
@@ -422,6 +670,8 @@ const collectionImagesDir = path.join(
 );
 const pendingProfileRestoreSelections = new Map();
 const activeProfileBackupWorkers = new Set();
+let automaticBackupController = null;
+let automaticBackupStartupError = "";
 function runProfileBackupWorker(action, payload = {}, options = {}) {
   return new Promise((resolve, reject) => {
     const bundledWorkerPath = path.join(
@@ -806,9 +1056,11 @@ function readSanArchive(filePath) {
       SAN_AUDIO_EXTENSIONS.has(path.extname(entry.entryName).toLowerCase()),
     )
     .map((entry) => ({
-      entryName: entry.entryName,
-      fileName: path.basename(entry.entryName),
-      value: `san:${id}:${Buffer.from(entry.entryName, "utf8").toString(
+      entryName: normalizeSanZipEntryName(entry.entryName),
+      legacyEntryName: entry.entryName,
+      size: entry.header.size,
+      fileName: path.posix.basename(normalizeSanZipEntryName(entry.entryName)),
+      value: `san:${id}:${Buffer.from(normalizeSanZipEntryName(entry.entryName), "utf8").toString(
         "base64url",
       )}`,
     }));
@@ -817,6 +1069,8 @@ function readSanArchive(filePath) {
     theme.source === "achievements-default" ? "default" : "imported";
   const preset = String(theme.customisation?.preset || "default").trim();
   const presetKey = normalizeSanPresetKey(preset);
+  const customRuntime = SanCustomRuntime.inspectArchive(zip, theme, presetKey,
+    `${path.resolve(filePath)}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`);
   const fileLabel = path.basename(filePath, ".san").trim();
   const themeLabel = String(theme.label || "").trim();
   const label =
@@ -837,6 +1091,7 @@ function readSanArchive(filePath) {
     mtimeMs: stat.mtimeMs,
     sounds,
     theme,
+    customRuntime,
   };
 }
 
@@ -891,6 +1146,7 @@ function listSanPresets() {
         source: info.source,
         legacyId: info.legacyId,
         sounds: info.sounds,
+        customRuntimeStatus: info.customRuntime?.status || "standard",
       });
     } catch (err) {
       appLogger.warn("san-presets:invalid", {
@@ -1183,7 +1439,9 @@ function buildSanThemeForNotification(sanPresetId, notificationScale = 1, absolu
     rewriteSanCustomisationAssetPaths(cacheDir, theme.customisation || {}),
   );
   const presetKey = normalizeSanPresetKey(customisation.preset);
-  const baseDimensions = getSanRuntimePresetDimensions(presetKey);
+  const customRuntime = SanCustomRuntime.resolveRuntime(cacheDir, info.customRuntime, SAN_RUNTIME_FOLDER);
+  SanCustomRuntime.reportUnavailable(info, (name, details) => appLogger.warn(name, details));
+  const baseDimensions = customRuntime?.dimensions || getSanRuntimePresetDimensions(presetKey);
   const sanScaleRaw = Number(customisation.scale);
   const baseSanScale =
     Number.isFinite(sanScaleRaw) && sanScaleRaw > 0 ? sanScaleRaw / 100 : 1;
@@ -1239,6 +1497,7 @@ function buildSanThemeForNotification(sanPresetId, notificationScale = 1, absolu
   const iconExtent = Math.max(0, (finite(customisation.iconscale, 100) / 100 - 1) * baseDimensions.height * sanScale / 2) +
     (customisation.iconanim !== false ? runtimeFontSize * 3 : 0);
   const windowGutter = Math.ceil(Math.max(0,
+    (customRuntime?.paintPadding || 0) * sanScale,
     Math.max(glowExtent + Math.max(textExtent, iconExtent), textExtent, iconExtent) + 8 - baselinePadding * sanScale));
   return {
     id: info.id,
@@ -1262,7 +1521,9 @@ function buildSanThemeForNotification(sanPresetId, notificationScale = 1, absolu
       baseCssUrl: toFileUrl(getSanRuntimePath("notify", "base.css")),
       baseAnimCssUrl: toFileUrl(getSanRuntimePath("notify", "baseanim.css")),
       presetCssUrl: toFileUrl(getSanRuntimePresetPath(presetKey, "styles.css")),
+      ...(customRuntime ? { presetCssUrl: customRuntime.cssUrl } : {}),
     },
+    customRuntime,
     presetDimensions: baseDimensions,
     capabilities: SanPresetCapabilities.getPresetDefinition(presetKey),
     customisation: {
@@ -1320,7 +1581,7 @@ function parseSanSoundValue(value) {
   const id = parts[1];
   const encoded = parts.slice(2).join(":");
   try {
-    const entryName = Buffer.from(encoded, "base64url").toString("utf8");
+    const entryName = normalizeSanZipEntryName(Buffer.from(encoded, "base64url").toString("utf8"));
     if (!normalizeSanZipEntryName(entryName)) return null;
     return { id, entryName };
   } catch {
@@ -1374,137 +1635,21 @@ function getSanLegacyExportedSoundFileName(info, entryName) {
   return `SAN - ${label} - ${base}-${hash}${ext}`;
 }
 
-function exportSanPresetSoundsToUserSounds(info) {
-  if (!info?.filePath) return 0;
-  let exported = 0;
-  try {
-    const zip = new AdmZip(info.filePath);
-    fs.mkdirSync(userSoundsFolder, { recursive: true });
-    const soundEntries = zip.getEntries().filter((entry) => {
-      if (entry.isDirectory) return false;
-      const entryName = normalizeSanZipEntryName(entry.entryName);
-      return !!entryName && isSupportedNotificationSoundFile(entryName);
-    });
-    for (const [index, entry] of soundEntries.entries()) {
-      const entryName = normalizeSanZipEntryName(entry.entryName);
-      const fileName = getSanExportedSoundFileName(
-        info,
-        entryName,
-        index,
-        soundEntries.length,
-      );
-      const targetPath = path.join(userSoundsFolder, fileName);
-      if (!fs.existsSync(targetPath)) {
-        fs.writeFileSync(targetPath, entry.getData());
-        exported += 1;
-      }
-      const legacyPath = path.join(
-        userSoundsFolder,
-        getSanLegacyExportedSoundFileName(info, entryName),
-      );
-      if (legacyPath !== targetPath && fs.existsSync(legacyPath)) {
-        fs.rmSync(legacyPath, { force: true });
-      }
-    }
-  } catch (err) {
-    appLogger.warn("san-presets:sounds-export-failed", {
-      filePath: info.filePath,
-      error: err?.message || String(err),
-    });
-  }
-  return exported;
-}
-
-function listExpectedSanExportedSoundNames(presetInfos) {
-  const expected = new Set();
-  for (const info of presetInfos) {
-    try {
-      const zip = new AdmZip(info.filePath);
-      const soundEntries = zip.getEntries().filter((entry) => {
-        if (entry.isDirectory) return false;
-        const entryName = normalizeSanZipEntryName(entry.entryName);
-        return !!entryName && isSupportedNotificationSoundFile(entryName);
-      });
-      soundEntries.forEach((entry, index) => {
-        const entryName = normalizeSanZipEntryName(entry.entryName);
-        expected.add(
-          getSanExportedSoundFileName(
-            info,
-            entryName,
-            index,
-            soundEntries.length,
-          ),
-        );
-      });
-    } catch {}
-  }
-  return expected;
-}
-
-function cleanupStaleSanExportedSounds(expectedNames) {
-  if (!fs.existsSync(userSoundsFolder)) return 0;
-  let removed = 0;
-  try {
-    for (const entry of fs.readdirSync(userSoundsFolder, {
-      withFileTypes: true,
-    })) {
-      if (!entry.isFile()) continue;
-      if (!entry.name.startsWith("SAN - ")) continue;
-      if (!isSupportedNotificationSoundFile(entry.name)) continue;
-      if (expectedNames.has(entry.name)) continue;
-      fs.rmSync(path.join(userSoundsFolder, entry.name), { force: true });
-      removed += 1;
-    }
-  } catch (err) {
-    appLogger.warn("san-presets:sounds-cleanup-failed", {
-      error: err?.message || String(err),
-    });
-  }
-  return removed;
-}
-
-function syncSanPresetSoundsToUserSounds() {
-  const folder = getSanPresetsFolder();
-  try {
-    fs.mkdirSync(userSoundsFolder, { recursive: true });
-    if (!fs.existsSync(folder)) return 0;
-    let exported = 0;
-    const presetInfos = [];
-    const files = fs
-      .readdirSync(folder, { withFileTypes: true })
-      .filter((entry) => entry.isFile())
-      .map((entry) => entry.name)
-      .filter((name) => path.extname(name).toLowerCase() === ".san");
-    for (const fileName of files) {
-      try {
-        const info = readSanArchive(path.join(folder, fileName));
-        if (info.source === "default") continue;
-        presetInfos.push(info);
-      } catch (err) {
-        appLogger.warn("san-presets:sounds-scan-invalid", {
-          fileName,
-          error: err?.message || String(err),
-        });
-      }
-    }
-    const removed = cleanupStaleSanExportedSounds(
-      listExpectedSanExportedSoundNames(presetInfos),
-    );
-    for (const info of presetInfos) {
-      exported += exportSanPresetSoundsToUserSounds(info);
-    }
-    if (exported > 0 || removed > 0) {
-      appLogger.info("san-presets:sounds-exported", {
-        count: exported,
-        removed,
-      });
-    }
-    return exported;
-  } catch (err) {
-    appLogger.warn("san-presets:sounds-sync-failed", {
-      error: err?.message || String(err),
-    });
-    return 0;
+function prepareSanSounds(presets = listSanPresets()) {
+  try { return require("./utils/san-sound-migration").migrate({
+    folder: userSoundsFolder,
+    presets: presets.map(preset => ({ ...preset, filePath: path.join(getSanPresetsFolder(), preset.fileName) })),
+    preferences: cachedPreferences || {},
+    save: patch => updatePreferences(patch),
+    names: (preset, sound, index) => [...new Set([
+      getSanExportedSoundFileName(preset, sound.entryName, index, preset.sounds.length),
+      getSanLegacyExportedSoundFileName(preset, sound.legacyEntryName || sound.entryName),
+      getSanLegacyExportedSoundFileName(preset, sound.entryName),
+    ])],
+    log: (name, details) => appLogger.info(name, details),
+  }); } catch (error) {
+    appLogger.warn("san-sounds:migration-failed", { error: error.message });
+    return cachedPreferences || {};
   }
 }
 
@@ -2056,7 +2201,7 @@ function resolveProgressTemplatePath() {
 }
 
 function resolveNotificationPresetFolder(presetName) {
-  const requested = String(presetName || "default");
+  const requested = process.platform === "linux" && LinuxNotificationRouting.method(presetName) ? "default" : String(presetName || "default");
   const defaultPresetFolders = getPresetCategoryRoots(
     userPresetsFolder,
     "default",
@@ -2438,7 +2583,9 @@ function resolveShadPs4AchievementCacheUserId(
 }
 
 const OverlayOpacity = require("./utils/overlay-opacity");
+const OverlayLayout = require("./utils/overlay-layout");
 const DEFAULT_PREFERENCES = {
+  presetSelectorFavorites: [],
   ...NotificationPlacement.defaults(),
   startInTray: false,
   minimizeToTrayOnPlay: false,
@@ -2453,10 +2600,13 @@ const DEFAULT_PREFERENCES = {
   enableHdrRecords: false,
   appTheme: "dracula",
   dashboardCardLayout: "portrait",
+  achievementGroupView: "grouped",
   overlayShortcut: "",
   overlayInteractShortcut: "\\",
   overlayOpacity: 100,
   overlayBackgroundTransparency: 0,
+  overlayScale: 100,
+  overlayWindowSize: null,
   sound: "mute",
   soundVolume: 100,
   preset: "default",
@@ -2538,6 +2688,18 @@ const DEFAULT_PREFERENCES = {
   blacklistedAppIds: [],
   watchedFolders: [],
   lumaPlayWatcherEnabled: false,
+  deckyIntegrationEnabled: false,
+  linuxNotificationMethod: "auto",
+  linuxRecordingEnabled: false,
+  linuxRecordFps: 30,
+  linuxRecordBeforeSeconds: 10,
+  linuxRecordAfterSeconds: 10,
+  linuxRecordMaxWidth: 1920,
+  macRecordingEnabled: false,
+  macRecordFps: 30,
+  macRecordBeforeSeconds: 10,
+  macRecordAfterSeconds: 10,
+  macRecordMaxWidth: 1920,
   disableProcessNameWatcher: false,
   forceGlobalOverlayShortcuts: false,
   overlayControllerSupportEnabled: false,
@@ -2622,17 +2784,28 @@ function tUi(key, params = {}, fallback = "") {
 }
 
 function mergeWithDefaultPreferences(prefs = {}) {
+  prefs = LinuxNotificationRouting.migrate(prefs, process.platform);
   const merged = normalizeAchievementRecordPreferences(
     { ...DEFAULT_PREFERENCES, ...(prefs || {}) },
     DEFAULT_PREFERENCES,
   );
-  merged.dashboardCardLayout =
-    merged.dashboardCardLayout === "landscape" ? "landscape" : "portrait";
+  Object.assign(merged, DashboardExperienceSettings.normalizeCardLayouts(merged));
+  merged.dashboardPS5Cards = typeof merged.dashboardPS5Cards === "boolean" ? merged.dashboardPS5Cards : DashboardExperienceSettings.defaults.dashboardPS5Cards;
+  merged.dashboardPresentationLayout = DashboardExperienceSettings.normalizePresentationLayout(merged.dashboardPresentationLayout);
+  merged.dashboardPS5Position = DashboardExperienceSettings.normalizePS5Position(merged.dashboardPS5Position, merged.dashboardPresentationLayout);
+  merged.dashboardPresentationOptions = DashboardExperienceSettings.normalizePresentationOptions(merged.dashboardPresentationOptions);
+  merged.dashboardGameLimit = DashboardExperienceSettings.normalizeGameLimit(merged.dashboardGameLimit);
   merged.overlayOpacity = OverlayOpacity.normalize(merged.overlayOpacity);
+  merged.achievementGroupView = merged.achievementGroupView === "flat" ? "flat" : "grouped";
   merged.overlayBackgroundTransparency = OverlayOpacity.normalizeTransparency(merged.overlayBackgroundTransparency);
+  merged.overlayScale = OverlayLayout.normalizeScale(merged.overlayScale);
+  merged.overlayWindowSize = OverlayLayout.normalizeSize(merged.overlayWindowSize);
   Object.assign(merged, normalizeTrophyModeThresholds(merged));
   for (const key of Object.keys(NotificationPlacement.defaults())) {
     merged[key] = NotificationPlacement.normalizeOffset(merged[key]);
+  }
+  for (const profile of NotificationSoundVolume.profiles) {
+    merged[NotificationSoundVolume.preferenceKey(profile)] = NotificationSoundVolume.read(profile, merged);
   }
   return merged;
 }
@@ -2692,6 +2865,17 @@ const blacklistedConfigKeysSet = new Set();
 let watchedFoldersApi = null;
 let cachedPreferences = {};
 let mainWindow;
+let linuxMainController = null;
+if (process.platform === "linux") {
+  ipcMain.handle("controller:linux-main-snapshot", event => {
+    if (process.platform !== "linux" || !mainWindow || mainWindow.isDestroyed() ||
+        event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame ||
+        !mainWindow.isVisible() || !mainWindow.isFocused()) return null;
+    if (!linuxMainController) linuxMainController = require("./utils/linux-main-controller").createSnapshotService({ logger: controllerLogger });
+    return linuxMainController.snapshot();
+  });
+  onLinuxWillQuit(() => linuxMainController?.dispose());
+}
 let achievementEnablerController = null;
 ipcMain.handle("achievement-enabler:open", (event) => {
   if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) {
@@ -2700,7 +2884,7 @@ ipcMain.handle("achievement-enabler:open", (event) => {
   if (!achievementEnablerController) {
     const { createEnablerController } = require("./utils/achievement-enabler/controller");
     achievementEnablerController = createEnablerController({
-      app, BrowserWindow, ipcMain, dialog, shell, utilityProcess,
+      app, BrowserWindow, ipcMain, dialog, shell, clipboard, utilityProcess,
       getParent: () => mainWindow,
       getPreferences: () => readPrefsSafe(),
       getThemes: () => getThemeRegistryPayload(),
@@ -2760,6 +2944,7 @@ const recentAppNavigationKeys = new Map();
 let pendingOverlayNotificationNavigation = null;
 let overlayNavigationRendererReadyWebContentsId = null;
 global.bootDone = false;
+global.bootWatcherPipelineComplete = false;
 global.bootUiReady = false;
 global.bootOverlayHidden = false;
 global.bootOnboardingGateOpen = true;
@@ -2772,8 +2957,20 @@ if (!gotTheLock) {
   process.exit(0);
 } else {
   app.on("second-instance", (_event, argv) => {
-    handleAppNavigationArgv(argv, "second-instance", { showWindow: true });
+    if (process.platform === "linux" && argv.includes("--toggle-overlay")) {
+      void app.whenReady().then(toggleOverlayFromCommand);
+      return;
+    }
+    const navigated = handleAppNavigationArgv(argv, "second-instance", { showWindow: true });
+    if (process.platform === "darwin" && !navigated) void app.whenReady().then(() => {
+      if (!isQuitting) showMainWindowRespectingPrefs();
+    });
   });
+}
+if (process.platform === "linux" && process.argv.includes("--toggle-overlay")) {
+  // A desktop shortcut addresses the existing instance; never create a second
+  // background tracker just because the original application is not running.
+  app.exit(0); return;
 }
 handleAppNavigationArgv(process.argv, "initial-launch", { showWindow: false });
 
@@ -3112,7 +3309,8 @@ function looksLikeSchemaArray(json) {
   return (
     typeof a.name === "string" &&
     (typeof a.displayName === "string" || typeof a.displayName === "object") &&
-    ("icon" in a || "icon_gray" in a || "icongray" in a)
+    ("icon" in a || "icon_gray" in a || "icongray" in a ||
+      (json.length === 1 && a.name === "FINISHED_GAME" && typeof a.description === "string"))
   );
 }
 
@@ -4118,7 +4316,12 @@ function shouldFallbackPrereleaseUpdateCheckToStable(err, options = {}) {
   return isNoPublishedGitHubUpdateError(err);
 }
 
+function areAppUpdatesAllowedByBuild() {
+  return require("./package.json").appUpdatesEnabled !== false;
+}
+
 async function checkForAppUpdatesWithStableFallback(trigger = "startup") {
+  if (!areAppUpdatesAllowedByBuild()) return null;
   const originalAllowPrerelease = autoUpdater.allowPrerelease === true;
   appUpdateCheckContext = {
     trigger,
@@ -4168,7 +4371,7 @@ function getUpdateDialogParentWindow() {
 }
 
 function shouldDisableAppUpdateChecks(prefs = cachedPreferences) {
-  return prefs?.disableUpdate === true;
+  return !areAppUpdatesAllowedByBuild() || prefs?.disableUpdate === true;
 }
 
 function clearScheduledStartupAppUpdateCheck() {
@@ -4674,6 +4877,10 @@ function emitAppUpdateEvent(channel, payload = {}) {
 function initializeStartupAppUpdater() {
   if (appUpdateCheckStarted) return;
   appUpdateCheckStarted = true;
+  if (!areAppUpdatesAllowedByBuild()) {
+    updateLogger.info("app-update:skip", { reason: "disabled-by-build" });
+    return;
+  }
   if (!app.isPackaged) {
     updateLogger.info("app-update:skip", { reason: "not-packaged" });
     return;
@@ -4775,6 +4982,7 @@ function initializeStartupAppUpdater() {
 }
 
 ipcMain.handle("app:update-download", async () => {
+  if (!areAppUpdatesAllowedByBuild()) return { success: false, state: "disabled", error: "Updates are disabled for this testing build. Install test builds manually." };
   if (appUpdateDownloadInFlight) {
     ensureAppUpdateProgressJob({
       version: appUpdateKnownVersion,
@@ -4819,6 +5027,7 @@ ipcMain.handle("app:update-download", async () => {
 });
 
 ipcMain.handle("app:update-install", async () => {
+  if (!areAppUpdatesAllowedByBuild()) return { success: false, state: "disabled", error: "Updates are disabled for this testing build. Install test builds manually." };
   try {
     await appUpdateSigning.verifyReadyToInstall();
   } catch (err) {
@@ -4832,6 +5041,7 @@ ipcMain.handle("app:update-install", async () => {
   pendingAchievementRecordQueue.clear("app-update-install");
   pendingExternalReplay.clear("app-update-install");
   pendingExternalReplayNotifications.clear();
+  linuxNotificationRecording.clear();
   await require("./utils/achievement-recorder-quit").drainAchievementRecorderForQuit(
     getCombinedRecordingDrain(),
     { reportError: (error) => recordLogger.warn("achievement-recorder:quit-drain-failed", {
@@ -4872,6 +5082,8 @@ function isProcessNameWatcherEnabled(prefs = null) {
 }
 
 function isOverlayControllerSupportEnabled(prefs = null) {
+  if (!["win32", "linux", "darwin"].includes(process.platform)) return false;
+  if (process.platform === "linux" && !getPlatformCapabilities().overlay) return false;
   const source =
     prefs && typeof prefs === "object"
       ? prefs
@@ -4882,6 +5094,8 @@ function isOverlayControllerSupportEnabled(prefs = null) {
 }
 
 function getOverlayControllerBackendPreference(prefs = null) {
+  if (process.platform === "darwin") return "auto";
+  if (process.platform === "linux") return "auto";
   const source =
     prefs && typeof prefs === "object"
       ? prefs
@@ -5019,6 +5233,8 @@ async function queueXeniaNotificationWhenIconReady(achievement) {
 }
 
 function registerOverlayShortcut(newShortcut, options = {}) {
+  if (process.platform === "linux" && overlayInteractive &&
+      !buildElectronAcceleratorCandidates(newShortcut, { allowSingle: false }).includes(registeredOverlayShortcut)) setOverlayInteractive(false);
   let nextDirectListener = null;
   let nextDirectHook = null;
   let nextDirectBinding = null;
@@ -5258,17 +5474,32 @@ function applyOverlayInputMode() {
     if (overlayInteractive) {
       overlayWindow.setIgnoreMouseEvents(false);
     } else {
-      overlayWindow.setIgnoreMouseEvents(true, { forward: true });
+      if (process.platform === "linux") overlayWindow.setIgnoreMouseEvents(true);
+      else overlayWindow.setIgnoreMouseEvents(true, { forward: true });
     }
-  } catch {}
+  } catch (error) {
+    if (process.platform === "linux") overlayLogger.warn("overlay:input:mouse-mode-failed", {
+      interactive: overlayInteractive, error: error?.message || String(error),
+    });
+  }
+  if (process.platform === "linux") linuxOverlayInput?.schedule(overlayWindow);
 }
 
 function applyOverlayFocusMode() {
   if (!overlayWindow || overlayWindow.isDestroyed()) return;
   try {
-    if (overlayWindow.isFocused()) overlayWindow.blur();
-    overlayWindow.setFocusable(false);
-  } catch {}
+    if (process.platform === "linux") {
+      require("./utils/linux-overlay-window-policy").applyFocusMode(overlayWindow, overlayInteractive, {
+        platform: process.platform,
+        log: (event, data) => overlayLogger.info(event, data),
+      });
+    } else {
+      if (process.platform !== "darwin" && overlayWindow.isFocused()) overlayWindow.blur();
+      overlayWindow.setFocusable(false);
+    }
+  } catch (error) {
+    if (process.platform === "linux") overlayLogger.warn("overlay:input:focus-policy-failed", { error: error.message });
+  }
 }
 
 function isOverlayEffectivelyPresented() {
@@ -5349,6 +5580,7 @@ function maybeShowOverlayAfterRendererReady(reason = "unknown") {
   if (!overlayPendingVisibleAckShow) return false;
   if (!overlayPresented) return false;
   if (!overlayWindow || overlayWindow.isDestroyed()) return false;
+  if (process.platform === "linux" && !linuxOverlayInteraction.presentationReady(overlayWindow)) return false;
   if (!overlayReadyToShow) {
     overlayLogger.debug("overlay:showInactive:deferred", {
       reason,
@@ -5402,7 +5634,9 @@ function maybeShowOverlayAfterRendererReady(reason = "unknown") {
   }
 
   try {
-    overlayWindow.blur();
+    // On macOS blur() orders the window to the back, even after showInactive.
+    // The non-activating panel remains non-focusable without this call.
+    if (process.platform !== "darwin") overlayWindow.blur();
   } catch {}
   try {
     overlayLogger.debug("overlay:visibility-check:after-showInactive", {
@@ -5465,8 +5699,10 @@ function authorizeOverlayAppearancePreview(event) {
     overlayOpacityPreviewOwners.add(event.sender);
     const clear = () => {
       overlayOpacityPreview = overlayBackgroundTransparencyPreview = null;
+      overlayScalePreview = null;
       refreshOverlayOpacity("preferences:overlay-opacity-reset");
       refreshOverlayBackgroundTransparency();
+      overlayWindowLayout?.previewScale(null);
     };
     event.sender.on("did-start-navigation", (details, _url, _inPlace, isMainFrame) => {
       if (details.isMainFrame ?? isMainFrame) clear();
@@ -5485,6 +5721,11 @@ ipcMain.on("overlay:preview-background-transparency", (event, value) => {
   if (!authorizeOverlayAppearancePreview(event)) return;
   overlayBackgroundTransparencyPreview = value == null ? null : OverlayOpacity.normalizeTransparency(value);
   refreshOverlayBackgroundTransparency();
+});
+ipcMain.on("overlay:preview-scale", (event, value) => {
+  if (!authorizeOverlayAppearancePreview(event)) return;
+  overlayScalePreview = value == null ? null : OverlayLayout.normalizeScale(value);
+  overlayWindowLayout?.previewScale(overlayScalePreview);
 });
 
 function armOverlayVisibilityAckTimeout(visible, source) {
@@ -5581,6 +5822,7 @@ function reassertOverlayAlwaysOnTop(reason) {
   try {
     overlayWindow.setVisibleOnAllWorkspaces(true, {
       visibleOnFullScreen: true,
+      ...(process.platform === "darwin" ? { skipTransformProcessType: true } : {}),
     });
   } catch {}
   let after = null;
@@ -5623,6 +5865,7 @@ function reassertOverlayAlwaysOnTop(reason) {
     try {
       overlayWindow.setVisibleOnAllWorkspaces(true, {
         visibleOnFullScreen: true,
+        ...(process.platform === "darwin" ? { skipTransformProcessType: true } : {}),
       });
     } catch {}
     let afterRetry = null;
@@ -5641,7 +5884,8 @@ function reassertOverlayAlwaysOnTop(reason) {
 // Overlay focus safety contract (keep this for drag/snap/reposition fallback logic):
 // 1) Do not call `overlayWindow.show()` or `overlayWindow.focus()` from move/snap paths.
 // 2) Reposition only an already-created overlay via `setPosition`/`setBounds`.
-// 3) Keep the overlay non-focusable and rely on existing click-through toggles.
+// 3) Keep passive display non-focusable. Linux permits focus from an explicit
+//    user click only in Interaction Mode; movement never requests activation.
 // 4) Avoid aggressive `setAlwaysOnTop` retoggles during movement (z-order churn/focus side effects).
 function setOverlayPresented(next) {
   overlayPresented = !!next;
@@ -5687,6 +5931,7 @@ function setOverlayPresented(next) {
     try {
       overlayWindow.setVisibleOnAllWorkspaces(true, {
         visibleOnFullScreen: true,
+        ...(process.platform === "darwin" ? { skipTransformProcessType: true } : {}),
       });
     } catch {}
     try {
@@ -5743,7 +5988,11 @@ function setOverlayPresented(next) {
     }
   } catch {}
   try {
-    overlayWindow.setVisibleOnAllWorkspaces(false);
+    if (process.platform === "darwin") {
+      overlayWindow.setVisibleOnAllWorkspaces(false, { skipTransformProcessType: true });
+    } else {
+      overlayWindow.setVisibleOnAllWorkspaces(false);
+    }
   } catch {}
   try {
     overlayWindow.setAlwaysOnTop(false);
@@ -5822,6 +6071,7 @@ function setOverlayPositionClamped(nextX, nextY) {
   );
   try {
     stopOverlayGlobalDrag();
+    if (process.platform === "linux") linuxOverlayPlacement?.cancel(overlayWindow);
     overlayWindow.setPosition(x, y, false);
     applyOverlayFocusMode();
     return true;
@@ -6052,9 +6302,16 @@ function applyOverlayKeyboardScrollShortcutRegistration() {
 }
 
 function setOverlayInteractive(next) {
+  if (process.platform === "linux") {
+    if (next && !linuxOverlayInteraction.start(overlayWindow)) next = false;
+    if (!next) linuxOverlayInteraction.stop("interaction-off");
+  }
   overlayInteractive = !!next;
+  if (process.platform === "darwin" && !overlayInteractive) macOverlayDrag?.stop("interaction-off");
+  if (process.platform === "linux" && !overlayInteractive) linuxOverlayDrag?.stop("interaction-off");
   if (!overlayInteractive) overlayAchievementActionEpoch++;
   if (!overlayInteractive) stopOverlayGlobalDrag();
+  overlayWindowLayout?.setInteractive(overlayInteractive);
   applyOverlayInputMode();
   applyOverlayFocusMode();
   applyOverlayKeyboardScrollShortcutRegistration();
@@ -6076,7 +6333,40 @@ function setOverlayInteractive(next) {
 function toggleOverlayInteractive() {
   if (!overlayWindow || overlayWindow.isDestroyed()) return;
   if (!overlayPresented || !overlayWindow.isVisible()) return;
+  // A held activation key can autorepeat before its passive X11 grab ends.
+  // The worker acquires on release; don't toggle the pending start repeatedly.
+  if (process.platform === "linux" && overlayInteractive && linuxOverlayInteraction.acquiring()) return;
   setOverlayInteractive(!overlayInteractive);
+}
+
+function getLinuxOverlayInteractionBindings() {
+  const interaction = registeredOverlayInteractShortcut || global.overlayInteractShortcut || cachedPreferences?.overlayInteractShortcut;
+  const toggle = registeredOverlayShortcut || global.overlayShortcut || cachedPreferences?.overlayShortcut;
+  return [
+    ...(interaction ? [{ id: "interaction", shortcut: interaction, required: true }] : []),
+    ...(toggle ? [{ id: "toggle", shortcut: toggle, required: true }] : []),
+    { id: "escape", shortcut: "Escape" },
+    ...getOverlayReservedBuiltInShortcutSpecs().map(spec => ({ id: spec.source, shortcut: spec.shortcut })),
+  ];
+}
+
+function handleLinuxOverlayInteractionAction(action) {
+  if (process.platform !== "linux") return;
+  if (action === "interaction" || action === "escape") { if (overlayInteractive) setOverlayInteractive(false); return; }
+  if (action === "toggle") { setOverlayPresented(false); return; }
+  if (!overlayInteractive || !isOverlayControllable()) return;
+  if (action === "overlay-scroll-up" || action === "overlay-scroll-down") {
+    sendOverlayScrollPage(action.endsWith("up") ? "up" : "down", "linux-interaction"); return;
+  }
+  if (action === "overlay-position:cycle") { cycleOverlaySnapPreset(); return; }
+  const nudge = /^overlay-position:nudge-(left|right|up|down)$/.exec(action);
+  if (nudge) { nudgeOverlayPosition(nudge[1]); return; }
+  const snap = /^overlay-position:snap([59]):(\d+)$/.exec(action);
+  if (snap) {
+    const index = Number(snap[2]);
+    const preset = (snap[1] === "5" ? OVERLAY_SNAP5_PRESETS : OVERLAY_SNAP9_NUMPAD_PRESETS)[index];
+    if (preset) { if (snap[1] === "5") overlaySnapCycleIndex = index; snapOverlayByFactors(preset.x, preset.y); }
+  }
 }
 
 function toggleOverlayFromController(payload = {}) {
@@ -6097,7 +6387,7 @@ function toggleOverlayFromController(payload = {}) {
       setOverlayPresented(!currentlyPresented);
       return true;
     }
-    createOverlayWindow(selectedConfig);
+    if (createOverlayWindow(selectedConfig) === false) return false;
     return true;
   } catch (err) {
     controllerLogger.error("controller:overlay-toggle:failed", {
@@ -6144,14 +6434,19 @@ function broadcastOverlayControllerRuntimeState(prefs = null, overrides = {}) {
       );
     }
   } catch {}
+  try {
+    if (overlayWindow && !overlayWindow.isDestroyed()) overlayWindow.webContents.send("overlay-controller-runtime-state", overlayControllerRuntimeStateCache);
+  } catch {}
   return overlayControllerRuntimeStateCache;
 }
 
 function handleOverlayControllerAction(type, payload = {}) {
   const action = String(type || "");
   if (!action) return;
+  if (process.platform === "linux") linuxOverlayInteraction?.controllerActivity(action, payload, isOverlayControllable());
 
   if (action === "overlay.control-mode") {
+    if ((payload?.active === true) !== (overlayControllerRuntimeStateCache.controlModeActive === true)) overlayAchievementActionEpoch++;
     const controlModeUserIndex =
       Number.isFinite(Number(payload?.userIndex)) &&
       Number(payload?.userIndex) >= 0
@@ -6182,12 +6477,18 @@ function handleOverlayControllerAction(type, payload = {}) {
     return;
   }
 
-  if (action === "overlay.move-relative") {
-    moveOverlayRelative(payload?.dx, payload?.dy);
+  if (["overlay.navigate", "overlay.activate", "overlay.context", "overlay.back", "overlay.scroll-page"].includes(action)) {
+    if (overlayControllerRuntimeStateCache.controlModeActive !== true ||
+        Number(payload.userIndex) !== overlayControllerRuntimeStateCache.controlModeUserIndex) return;
+    overlayWindow.webContents.send("overlay:controller-navigation", {
+      action: action === "overlay.scroll-page" ? "page" : action.slice("overlay.".length),
+      direction: payload.direction,
+    });
     return;
   }
-  if (action === "overlay.scroll-page") {
-    sendOverlayScrollPage(payload?.direction, "controller-input");
+
+  if (action === "overlay.move-relative") {
+    moveOverlayRelative(payload?.dx, payload?.dy);
     return;
   }
   if (action === "overlay.nudge") {
@@ -6298,16 +6599,22 @@ function validateOverlayControllerSupportPreference(
       preferredBackend,
       gameInputError: availability.gameInput.error,
       xInputError: availability.xInput.error,
+      ...(process.platform === "linux" ? { linuxError: availability.linux?.error || null } : {}),
+      ...(process.platform === "darwin" ? { macosError: availability.macos?.error || null } : {}),
     });
     notifyError(
       tUi(
-        preferredBackend === "xinput"
+        process.platform === "darwin" ? "platform.mac.controllerUnavailable" : process.platform === "linux"
+          ? "platform.controllerUnavailable"
+          : preferredBackend === "xinput"
           ? "main.notify.overlayControllerSupportXInputUnavailable"
           : preferredBackend === "gameinput"
             ? "main.notify.overlayControllerSupportGameInputUnavailable"
             : "main.notify.overlayControllerSupportUnavailable",
         {},
-        preferredBackend === "xinput"
+        process.platform === "darwin" ? "Controller support is unavailable on macOS. Run npm run prepare:mac when using sources and check controller.log for details." : process.platform === "linux"
+          ? "Controller support is unavailable on Linux. Check controller.log for details."
+          : preferredBackend === "xinput"
           ? "The XInput backend is not available on this PC. Switch the overlay controller backend to Auto or GameInput."
           : preferredBackend === "gameinput"
             ? "The GameInput backend is not available on this PC. Install Microsoft GameInput or switch the overlay controller backend to Auto or XInput."
@@ -6326,7 +6633,7 @@ function validateOverlayControllerSupportPreference(
     return mergedPrefs;
   }
 
-  if (preferredBackend === "auto" && !availability.gameInput.available) {
+  if (process.platform === "win32" && preferredBackend === "auto" && !availability.gameInput.available) {
     controllerLogger.warn("controller:preference-enable:gameinput-missing", {
       xInputDllName: availability.xInput.dllName,
       gameInputError: availability.gameInput.error,
@@ -6397,6 +6704,8 @@ function normalizeOverlayInteractAccelerator(shortcut) {
 }
 
 function registerOverlayInteractShortcut(newShortcut, options = {}) {
+  if (process.platform === "linux" && overlayInteractive &&
+      !buildElectronAcceleratorCandidates(newShortcut, { allowSingle: true }).includes(registeredOverlayInteractShortcut)) setOverlayInteractive(false);
   let nextDirectListener = null;
   let nextDirectHook = null;
   let nextDirectBinding = null;
@@ -6739,6 +7048,13 @@ let configsChangedNotifyTimer = null;
 const CONFIGS_CHANGED_NOTIFY_DEBOUNCE_MS = 500;
 
 function broadcastToAll(channel, payload) {
+  if (channel === "update-image") {
+    payload = enrichArtworkUpdate(payload);
+    configMetadataCatalog?.updateArtwork(payload);
+  } else if (["configs:changed", "blacklist:updated", "config:schema-ready"].includes(channel)) {
+    const names = payload?.configNames || (payload?.configName || payload?.name ? [payload.configName || payload.name] : null);
+    configMetadataCatalog?.invalidate(names);
+  }
   for (const win of BrowserWindow.getAllWindows()) {
     try {
       if (!win.isDestroyed()) {
@@ -6748,11 +7064,29 @@ function broadcastToAll(channel, payload) {
   }
 }
 
-function notifyConfigsChanged() {
+function enrichArtworkUpdate(payload) {
+  const event = typeof payload === "string" ? { appid: payload } : { ...payload };
+  const kind = require("./utils/artwork-update").type(event);
+  const appid = normalizeSafeImageAppId(event.appid);
+  if (!appid) return event;
+  const platform = normalizePlatform(event.platform) || getPlatformForAppId(appid) || "steam";
+  const file = typeof event.image?.path === "string" ? event.image.path : (kind === "header"
+    ? resolveLocalGameHeaderPath(appid, platform, { primaryOnly: true })
+    : kind === "hero" ? resolveExistingGameCoverHeroPath(app.getPath("userData"), platform, appid)
+    : resolveLocalGameImagePath(appid, platform));
+  const image = getLocalImageMetadata(file, event.custom === true) || { path: "", mtimeMs: 0 };
+  if (image.path) image.url = pathToFileURL(image.path).href + `?m=${image.mtimeMs}`;
+  return { ...event, appid, platform, artworkType: kind, image };
+}
+
+const changedConfigNames = new Set();
+function notifyConfigsChanged(configName) {
+  if (configName) changedConfigNames.add(configName);
   clearTimeout(configsChangedNotifyTimer);
   configsChangedNotifyTimer = setTimeout(() => {
     configsChangedNotifyTimer = null;
-    broadcastToAll("configs:changed");
+    const configNames = [...changedConfigNames]; changedConfigNames.clear();
+    broadcastToAll("configs:changed", configNames.length ? { configNames } : undefined);
   }, CONFIGS_CHANGED_NOTIFY_DEBOUNCE_MS);
 }
 
@@ -6760,7 +7094,7 @@ configsWatcher
   .on("add", (p) => {
     if (p.endsWith(".json")) {
       markGameBarWidgetSnapshotDirty("config-added");
-      notifyConfigsChanged();
+      notifyConfigsChanged(path.basename(p, ".json"));
       queueAutoSelectIndexUpsertFromConfigPath(p);
       const configName = path.basename(p, ".json");
       queueConfigPlatinumLookup(configName);
@@ -6772,7 +7106,7 @@ configsWatcher
   .on("unlink", (p) => {
     if (p.endsWith(".json")) {
       markGameBarWidgetSnapshotDirty("config-removed");
-      notifyConfigsChanged();
+      notifyConfigsChanged(path.basename(p, ".json"));
       queueAutoSelectIndexRemoveByConfigPath(p);
       const configName = path.basename(p, ".json");
       // Let reconciliation confirm that the file is still absent. Atomic
@@ -6788,7 +7122,7 @@ configsWatcher
         if (PlatinumEnrichment.isSearchSupported(config) && config.platinum_achievement && !PlatinumEnrichment.readMetadata(config)) void queueConfigPlatinumLookup(path.basename(p, ".json"));
       } catch {}
       markGameBarWidgetSnapshotDirty("config-changed");
-      notifyConfigsChanged();
+      notifyConfigsChanged(path.basename(p, ".json"));
       queueAutoSelectIndexUpsertFromConfigPath(p);
       const configName = path.basename(p, ".json");
       invalidateDashboardSummaryEntry(configName, "config-changed").catch(
@@ -7056,6 +7390,12 @@ function applyPreferenceSideEffects(
     overlayBackgroundTransparencyPreview = null;
     refreshOverlayBackgroundTransparency();
   }
+  if (Object.prototype.hasOwnProperty.call(patch, "overlayScale")) {
+    overlayScalePreview = null;
+    overlayWindowLayout?.previewScale(null);
+  } else if (Object.prototype.hasOwnProperty.call(patch, "overlayWindowSize")) {
+    overlayWindowLayout?.refresh();
+  }
   if (Object.prototype.hasOwnProperty.call(patch, "showHiddenDescription")) {
     markGameBarWidgetSnapshotDirty("hidden-description-preference-changed");
     if (overlayWindow && !overlayWindow.isDestroyed()) {
@@ -7063,6 +7403,11 @@ function applyPreferenceSideEffects(
         showHiddenDescription: prefsSnapshot.showHiddenDescription === true,
       });
     }
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, "achievementGroupView")) {
+    broadcastToAll("overlay-preferences-updated", {
+      achievementGroupView: prefsSnapshot.achievementGroupView,
+    });
   }
   if (["trophyModeEnabled", "trophyModeGoldThreshold", "trophyModeSilverThreshold"]
       .some((key) => Object.prototype.hasOwnProperty.call(patch, key))) {
@@ -7100,6 +7445,8 @@ function applyPreferenceSideEffects(
     clearNativeWindowsNotificationRoutes("preferences-disabled");
   }
   if (
+    (process.platform === "linux" && ["linuxRecordingEnabled", "linuxRecordFps", "linuxRecordBeforeSeconds", "linuxRecordAfterSeconds", "linuxRecordMaxWidth"].some(key => Object.prototype.hasOwnProperty.call(patch,key))) ||
+    (process.platform === "darwin" && ["macRecordingEnabled", "macRecordFps", "macRecordBeforeSeconds", "macRecordAfterSeconds", "macRecordMaxWidth"].some(key => Object.prototype.hasOwnProperty.call(patch,key))) ||
     Object.prototype.hasOwnProperty.call(patch, "disableAchievementRecords") ||
     Object.prototype.hasOwnProperty.call(patch, "recordFps") ||
     Object.prototype.hasOwnProperty.call(patch, "recordDurationSeconds") ||
@@ -7109,7 +7456,7 @@ function applyPreferenceSideEffects(
     Object.prototype.hasOwnProperty.call(patch, "enableHdrRecords") ||
     Object.prototype.hasOwnProperty.call(patch, "notificationMonitorId")
   ) {
-    if (prefsSnapshot.disableAchievementRecords !== false) {
+    if (process.platform === "linux" ? prefsSnapshot.linuxRecordingEnabled !== true : process.platform === "darwin" ? prefsSnapshot.macRecordingEnabled !== true : prefsSnapshot.disableAchievementRecords !== false) {
       pendingAchievementRecordQueue.clear("preferences-disabled");
     }
     void syncAchievementRecorderState(
@@ -7191,9 +7538,33 @@ function applyPreferenceSideEffects(
 }
 
 function updatePreferences(patch = {}) {
-  const incoming = { ...(patch || {}) };
+  const incoming = SanSounds.normalizePatch(
+    require("./utils/platform-settings-policy").filterPatch(patch || {}, getPlatformCapabilities()), cachedPreferences || {});
+  if (Object.prototype.hasOwnProperty.call(incoming, "automaticBackup")) {
+    incoming.automaticBackup = require("./utils/automatic-backup-settings").normalize(incoming.automaticBackup);
+  }
+  if (process.platform === "darwin" && ["macRecordingEnabled", "macRecordFps", "macRecordBeforeSeconds", "macRecordAfterSeconds", "macRecordMaxWidth"]
+    .some(key => Object.prototype.hasOwnProperty.call(incoming, key))) {
+    const normalized = require("./utils/macos-recorder").macTimings({ ...cachedPreferences, ...incoming });
+    if ("macRecordingEnabled" in incoming) incoming.macRecordingEnabled = incoming.macRecordingEnabled === true;
+    if ("macRecordFps" in incoming) incoming.macRecordFps = normalized.fps;
+    if ("macRecordBeforeSeconds" in incoming) incoming.macRecordBeforeSeconds = normalized.preMs / 1000;
+    if ("macRecordAfterSeconds" in incoming || "macRecordBeforeSeconds" in incoming) incoming.macRecordAfterSeconds = normalized.postMs / 1000;
+    if ("macRecordMaxWidth" in incoming) incoming.macRecordMaxWidth = [1280,1920,2560,3840].includes(Number(incoming.macRecordMaxWidth)) ? Number(incoming.macRecordMaxWidth) : 1920;
+  }
+  if (process.platform === "linux") {
+    if ("linuxRecordingEnabled" in incoming) incoming.linuxRecordingEnabled = incoming.linuxRecordingEnabled === true;
+    if ("linuxRecordFps" in incoming) incoming.linuxRecordFps = Number(incoming.linuxRecordFps) === 60 ? 60 : 30;
+    for (const key of ["linuxRecordBeforeSeconds", "linuxRecordAfterSeconds"]) if (key in incoming) incoming[key] = Number.isFinite(Number(incoming[key])) ? Math.round(Math.max(0,Math.min(60,Number(incoming[key])))) : 10;
+    if (["linuxRecordBeforeSeconds","linuxRecordAfterSeconds"].some(key=>key in incoming) && (incoming.linuxRecordBeforeSeconds ?? cachedPreferences.linuxRecordBeforeSeconds ?? 10) + (incoming.linuxRecordAfterSeconds ?? cachedPreferences.linuxRecordAfterSeconds ?? 10) < 1) incoming.linuxRecordAfterSeconds = 1;
+    if ("linuxRecordMaxWidth" in incoming) incoming.linuxRecordMaxWidth = [1280,1920,2560,3840].includes(Number(incoming.linuxRecordMaxWidth)) ? Number(incoming.linuxRecordMaxWidth) : 1920;
+    if ("linuxNotificationMethod" in incoming && !["auto","animated","decky","system"].includes(incoming.linuxNotificationMethod)) incoming.linuxNotificationMethod = "auto";
+  }
   if (Object.prototype.hasOwnProperty.call(incoming, "overlayOpacity")) incoming.overlayOpacity = OverlayOpacity.normalize(incoming.overlayOpacity);
+  if (Object.prototype.hasOwnProperty.call(incoming, "achievementGroupView")) incoming.achievementGroupView = incoming.achievementGroupView === "flat" ? "flat" : "grouped";
   if (Object.prototype.hasOwnProperty.call(incoming, "overlayBackgroundTransparency")) incoming.overlayBackgroundTransparency = OverlayOpacity.normalizeTransparency(incoming.overlayBackgroundTransparency);
+  if (Object.prototype.hasOwnProperty.call(incoming, "overlayScale")) incoming.overlayScale = OverlayLayout.normalizeScale(incoming.overlayScale);
+  if (Object.prototype.hasOwnProperty.call(incoming, "overlayWindowSize")) incoming.overlayWindowSize = OverlayLayout.normalizeSize(incoming.overlayWindowSize);
   let removeSteamKey = false;
   let restoreShortcutRegistrations = null;
 
@@ -7206,6 +7577,13 @@ function updatePreferences(patch = {}) {
     } else {
       delete incoming.soundVolume;
     }
+  }
+  for (const profile of NotificationSoundVolume.profiles) {
+    const key = NotificationSoundVolume.preferenceKey(profile);
+    if (!Object.prototype.hasOwnProperty.call(incoming, key)) continue;
+    const value = NotificationSoundVolume.normalize(incoming[key], null);
+    if (value === null) delete incoming[key];
+    else incoming[key] = value;
   }
 
   if (Object.prototype.hasOwnProperty.call(incoming, "recordFps")) {
@@ -7254,6 +7632,30 @@ function updatePreferences(patch = {}) {
   if (Object.prototype.hasOwnProperty.call(incoming, "dashboardCardLayout")) {
     incoming.dashboardCardLayout =
       incoming.dashboardCardLayout === "landscape" ? "landscape" : "portrait";
+  }
+  if (Object.prototype.hasOwnProperty.call(incoming, "dashboardPS5CardLayout")) {
+    incoming.dashboardPS5CardLayout = incoming.dashboardPS5CardLayout === "landscape" ? "landscape" : "portrait";
+  }
+  if (Object.prototype.hasOwnProperty.call(incoming, "dashboardPS5Cards")) {
+    incoming.dashboardPS5Cards = incoming.dashboardPS5Cards === true;
+  }
+  if (Object.prototype.hasOwnProperty.call(incoming, "dashboardLibraryCardLayout")) {
+    incoming.dashboardLibraryCardLayout = incoming.dashboardLibraryCardLayout === "landscape" ? "landscape" : "portrait";
+  }
+  if (Object.prototype.hasOwnProperty.call(incoming, "dashboardSeparateLibraryCardLayout")) {
+    incoming.dashboardSeparateLibraryCardLayout = incoming.dashboardSeparateLibraryCardLayout === true;
+  }
+  if (Object.prototype.hasOwnProperty.call(incoming, "dashboardPresentationLayout")) {
+    incoming.dashboardPresentationLayout = DashboardExperienceSettings.normalizePresentationLayout(incoming.dashboardPresentationLayout);
+  }
+  if (Object.prototype.hasOwnProperty.call(incoming, "dashboardPresentationOptions")) {
+    incoming.dashboardPresentationOptions = DashboardExperienceSettings.normalizePresentationOptions(incoming.dashboardPresentationOptions);
+  }
+  if (Object.prototype.hasOwnProperty.call(incoming, "dashboardPS5Position")) {
+    incoming.dashboardPS5Position = DashboardExperienceSettings.normalizePS5Position(incoming.dashboardPS5Position, incoming.dashboardPresentationLayout);
+  }
+  if (Object.prototype.hasOwnProperty.call(incoming, "dashboardGameLimit")) {
+    incoming.dashboardGameLimit = DashboardExperienceSettings.normalizeGameLimit(incoming.dashboardGameLimit);
   }
 
   if (
@@ -7482,6 +7884,9 @@ function updatePreferences(patch = {}) {
 
     writeJsonAtomicSync(preferencesPath, merged, { backup: true });
     cachedPreferences = { ...merged };
+    if (Object.prototype.hasOwnProperty.call(incoming, "automaticBackup")) {
+      automaticBackupController?.configure(cachedPreferences.automaticBackup);
+    }
     restoreShortcutRegistrations = null;
     const effectivePatch = {};
     for (const key of changedKeys) {
@@ -7528,6 +7933,7 @@ ipcMain.handle("preferences:update", async (_event, newPrefs) => {
 });
 
 const DASHBOARD_UI_STATE_VALUES = {
+  playableFilter: new Set(["off", "on"]),
   viewMode: new Set(["both", "configs", "collections"]),
   collectionNameSort: new Set(["off", "asc", "desc"]),
   nameSort: new Set(["off", "asc", "desc"]),
@@ -7726,6 +8132,15 @@ const replayReadinessWarnings = new ReplayReadinessWarnings({
   },
 });
 const pendingExternalReplayNotifications = new Map();
+const linuxNotificationRecording = require("./utils/linux-notification-recording").createNotificationRecording({
+  record: (data, at) => recordLinuxNotification(data, at),
+  warn: (event, details) => recordLogger.warn(event, details),
+});
+const macNotificationRecording = process.platform === "darwin" ? require("./utils/linux-notification-recording").createNotificationRecording({
+  record: (data, at) => { if (!data.isTest) void captureAchievementUnlockRecord({ ...data, recordEventAtUnixMs: at }); },
+  warn: (event, details) => recordLogger.warn(event, details),
+}) : null;
+if (process.platform === "darwin") require("./utils/linux-quit-tasks").registerQuitTask(app, () => macNotificationRecording.clear());
 const pendingExternalReplay = new PendingExternalReplay({
   getPreferences: () => cachedPreferences,
   isActive: data => !isQuitting && isAchievementRecordNotificationForActiveConfig(data),
@@ -7795,6 +8210,8 @@ ipcMain.handle("record-replay:status", async (event) => {
 });
 ipcMain.on("notification-record-visible", (event, details = {}) => {
   if (event.senderFrame !== event.sender.mainFrame || details.ready !== true) return;
+  if (process.platform === "linux" && linuxNotificationRecording.visible(event.sender.id)) return;
+  if (process.platform === "darwin" && macNotificationRecording.visible(event.sender.id)) return;
   const data = pendingExternalReplayNotifications.get(event.sender.id);
   if (!data) return;
   pendingExternalReplayNotifications.delete(event.sender.id);
@@ -7850,11 +8267,15 @@ function clearAchievementRecorderFinalizerWatchdog(range = null) {
 
 function getAchievementRecorderController() {
   if (achievementRecorderController) return achievementRecorderController;
-  achievementRecorderController = new AchievementRecorderController({
+  const Recorder = process.platform === "linux" ? require("./utils/linux-recorder").LinuxRecorderController : AchievementRecorderController;
+  const PlatformRecorder = process.platform === "darwin" ? require("./utils/macos-recorder").MacRecorderController : Recorder;
+  achievementRecorderController = new PlatformRecorder({
     appDir: path.join(__dirname, "utils"),
     resourcesPath: process.resourcesPath,
     bufferDir: path.join(app.getPath("temp"), "Achievements-record-buffer"),
-    timings: getAchievementRecorderTimings(cachedPreferences),
+    timings: process.platform === "darwin" ? require("./utils/macos-recorder").macTimings(cachedPreferences) : process.platform === "linux" ? require("./utils/linux-recorder").linuxTimings(cachedPreferences) : getAchievementRecorderTimings(cachedPreferences),
+    ...(process.platform === "darwin" ? { getMonitor: () => notificationDisplays.resolve(cachedPreferences.notificationMonitorId || ""), getPreferences: () => cachedPreferences } : {}),
+    ...(process.platform === "linux" ? { userDataDir: app.getPath("userData"), getMonitor: () => notificationDisplays.resolve(cachedPreferences.notificationMonitorId || ""), getPreferences: () => cachedPreferences } : {}),
   });
   achievementRecorderController.on("starting", (details) => {
     recordLogger.info("achievement-recorder:starting", details);
@@ -8137,6 +8558,13 @@ function getAchievementRecorderController() {
       code: error?.code || null,
       error: error?.message || String(error),
     });
+    if (process.platform === "linux" && !isQuitting) {
+      const key=String(error?.code||"")+":"+String(error?.message||error);
+      if(linuxRecorderWarning.key!==key || Date.now()-linuxRecorderWarning.at>60000){
+        linuxRecorderWarning={key,at:Date.now()};
+        sendConsoleMessageToUI(`${tUi("platform.linux.failed",{},"Recorder not ready")}: ${error?.message||error}`,"#FF9800");
+      }
+    }
     if (error?.code === "recorder-unsupported-profile") {
       sendConsoleMessageToUI(tUi("main.notify.recordProfileUnsupported", {},
         "Windows cannot use the selected recording profile. Change the recording settings and try again."), "#FF9800");
@@ -8166,6 +8594,8 @@ function syncAchievementRecorderState(
   reason = "unknown",
   prefs = cachedPreferences,
 ) {
+  if (process.platform === "linux" && linuxRecorderCheck) return linuxRecorderCheck.then(() => isQuitting ? false : syncAchievementRecorderState(reason,cachedPreferences));
+  if (process.platform === "darwin" && macRecorderSetup.pending) return macRecorderSetup.wait().then(() => isQuitting ? false : syncAchievementRecorderState(reason, cachedPreferences));
   const backend = getRecordBackend(prefs);
   if (backend !== externalReplayBackend || prefs?.disableAchievementRecords !== false ||
       reason === "display-change" || externalReplayMonitorId !== String(prefs?.notificationMonitorId || "")) {
@@ -8178,8 +8608,8 @@ function syncAchievementRecorderState(
   void replayReadinessWarnings.sync(prefs).catch(error => recordLogger.warn("external-replay:readiness-check-failed", { error: error.message }));
   const revision = ++achievementRecorderSyncRevision;
   const intendedConfig = selectedConfig;
-  const preferenceEnabled =
-    process.platform === "win32" && prefs?.disableAchievementRecords === false;
+  const preferenceEnabled = process.platform === "linux" ? prefs?.linuxRecordingEnabled === true :
+    process.platform === "darwin" ? prefs?.macRecordingEnabled === true : process.platform === "win32" && prefs?.disableAchievementRecords === false;
   const sessionActive =
     selectedConfigMode === "active" && isNonEmptyString(selectedConfig);
   const enabled = shouldEnableAchievementRecorder({
@@ -8197,7 +8627,7 @@ function syncAchievementRecorderState(
     return Promise.resolve(false);
   }
   const controller = getAchievementRecorderController();
-  const timings = getAchievementRecorderTimings(prefs);
+  const timings = process.platform === "darwin" ? require("./utils/macos-recorder").macTimings(prefs) : process.platform === "linux" ? require("./utils/linux-recorder").linuxTimings(prefs) : getAchievementRecorderTimings(prefs);
   const timingsChanged = controller.updateTimings(timings);
   const monitorTarget = notificationDisplays.resolve(prefs.notificationMonitorId || "");
   const monitorId = monitorTarget.captureId;
@@ -8213,17 +8643,36 @@ function syncAchievementRecorderState(
     timings,
     timingsChanged,
   });
-  const operation = (async () => {
+  const execute = async () => {
+    if (process.platform === "linux" && revision !== achievementRecorderSyncRevision) return false;
     if (!enabled) return controller.setEnabled(false, reason);
+    if (process.platform === "linux" && linuxScreenshotController?.status.running) await linuxScreenshotController.setEnabled(false,"recorder-taking-capture-source");
+    if (process.platform === "linux" && controller.configKey !== intendedConfig) {
+      await controller.setEnabled(false,"config-changed");
+      controller.configKey = intendedConfig;
+    }
+    if (process.platform === "darwin") {
+      if (revision !== achievementRecorderSyncRevision) return false;
+      if (controller.configKey !== intendedConfig) {
+        await controller.setEnabled(false, "config-changed"); controller.configKey = intendedConfig;
+      }
+    }
     await controller.setMonitor(monitorId, monitorMode);
     // A newer disable/selection/quit must win while the old source drains.
     if (revision !== achievementRecorderSyncRevision || isQuitting || selectedConfig !== intendedConfig ||
         !shouldEnableAchievementRecorder({ platform: process.platform, prefs: cachedPreferences,
           configName: selectedConfig, configMode: selectedConfigMode })) return false;
-    return timingsChanged && !monitorChanged && !monitorTransitionPending && controller.status.running
+    // Another queued sync can update the desired timings and supersede the
+    // operation that was going to restart the helper. Compare the Linux
+    // process's actual launch timings, not only this call's updateTimings result.
+    const restartForTimings = ["linux", "darwin"].includes(process.platform)
+      ? controller.needsTimingRestart()
+      : timingsChanged && !monitorChanged && !monitorTransitionPending;
+    return restartForTimings && controller.status.running
       ? controller.restart(`${reason}:timings-changed`)
       : controller.setEnabled(true, reason);
-  })();
+  };
+  const operation = process.platform === "darwin" ? (macRecorderSync = macRecorderSync.catch(() => {}).then(execute)) : process.platform === "linux" ? (linuxRecorderSync = linuxRecorderSync.catch(()=>{}).then(execute)) : execute();
   return operation.catch((error) => {
     recordLogger.warn("achievement-recorder:sync-failed", {
       reason,
@@ -8280,7 +8729,7 @@ function queuePendingAchievementUnlockRecord(notificationData = {}) {
 
 async function flushPendingAchievementUnlockRecords() {
   if (
-    cachedPreferences?.disableAchievementRecords !== false ||
+    (process.platform === "linux" ? cachedPreferences?.linuxRecordingEnabled !== true : process.platform === "darwin" ? cachedPreferences?.macRecordingEnabled !== true : cachedPreferences?.disableAchievementRecords !== false) ||
     selectedConfigMode !== "active" ||
     !isNonEmptyString(selectedConfig)
   ) {
@@ -8316,9 +8765,9 @@ async function captureAchievementUnlockRecord(
   notificationData = { ...notificationData, recordEventAtUnixMs };
   if (
     isQuitting ||
-    process.platform !== "win32" ||
-    cachedPreferences?.disableAchievementRecords !== false ||
-    getRecordBackend(cachedPreferences) !== "native" ||
+    !["win32", "linux", "darwin"].includes(process.platform) ||
+    (process.platform === "linux" ? cachedPreferences?.linuxRecordingEnabled !== true : process.platform === "darwin" ? cachedPreferences?.macRecordingEnabled !== true : cachedPreferences?.disableAchievementRecords !== false) ||
+    (process.platform === "win32" && getRecordBackend(cachedPreferences) !== "native") ||
     notificationData?.isTest === true
   ) {
     return null;
@@ -8337,6 +8786,7 @@ async function captureAchievementUnlockRecord(
     return null;
   }
   const gameName = resolveScreenshotGameName(notificationData, selectedConfig);
+  const recordConfigKey = selectedConfig;
   const achievementName = notificationData.displayName || "Achievement";
   let outputPath = "";
   try {
@@ -8344,9 +8794,24 @@ async function captureAchievementUnlockRecord(
       gameName,
       achievementName,
     );
+    if (process.platform === "darwin") {
+      await macRecorderSync;
+      if (isQuitting || cachedPreferences.macRecordingEnabled !== true || selectedConfig !== recordConfigKey ||
+          !isAchievementRecordNotificationForActiveConfig(notificationData)) throw Object.assign(new Error("Recording session changed while preparing the clip"), { code: "recorder-session-changed" });
+    }
+    if (process.platform === "linux") {
+      await linuxRecorderSync;
+      // Selection, recording preference or quit can change while the helper
+      // drains/restarts. Do not enqueue a late job into the next session.
+      if (isQuitting || cachedPreferences?.linuxRecordingEnabled !== true ||
+          selectedConfig !== recordConfigKey || !isAchievementRecordNotificationForActiveConfig(notificationData)) {
+        throw Object.assign(new Error("Recording session changed while preparing the clip"), {code:"recorder-session-changed"});
+      }
+    }
     const result = await getAchievementRecorderController().trigger({
       outputPath,
       eventAtUnixMs: recordEventAtUnixMs,
+      ...(["linux", "darwin"].includes(process.platform) ? {configKey:recordConfigKey} : {}),
     });
     recordLogger.info("achievement-recorder:record-requested", {
       id: result.id,
@@ -8581,10 +9046,18 @@ function validateGeneratedSchemaDir(schemaDir) {
   }
 }
 
-function replaceSchemaDirWithBackup(sourceDir, destDir) {
+function replaceSchemaDirWithBackup(sourceDir, destDir, options = {}) {
   require("./utils/game-presentation-metadata").inherit(sourceDir, destDir);
   if (!fs.existsSync(sourceDir)) {
     throw new Error("Generated schema directory is missing");
+  }
+  if (options.preserveGogTranslations) {
+    const schemaFile = path.join(sourceDir, "achievements.json");
+    const generated = JSON.parse(fs.readFileSync(schemaFile, "utf8"));
+    let previous = [];
+    try { previous = JSON.parse(fs.readFileSync(path.join(destDir, "achievements.json"), "utf8")); } catch {}
+    const merged = require("./utils/gog-schema-localization").preserveGogTranslations(generated, previous);
+    fs.writeFileSync(schemaFile, JSON.stringify(merged, null, 2), "utf8");
   }
   const parent = path.dirname(destDir);
   const backupBase = path.join(
@@ -8724,6 +9197,7 @@ async function ensureSchemaForApp(appid, platform = "steam", options = {}) {
     try {
       const result = await ensureEpicOfficialSchema(appid, destDir, {
         ...options,
+        schemaLanguages: options.schemaLanguages ?? options.langs ?? getSchemaLanguagesFromPreferences(),
         userDataDir: app.getPath("userData"),
         productId:
           options?.epic_product_id ||
@@ -8768,6 +9242,9 @@ async function ensureSchemaForApp(appid, platform = "steam", options = {}) {
     });
     try {
       const result = await ensureGogOfficialSchema(appid, destDir, {
+        userDataDir: app.getPath("userData"),
+        schemaLanguages: options.schemaLanguages ?? options.langs ?? getSchemaLanguagesFromPreferences(),
+        sourceContext: require("./utils/platform-source-paths").sourceContextForPath(options.save_path || options.gog_gameplay_db, { sourceContext: options.sourceContext, winePrefix: options.wine_prefix }),
         gameplayDbPath:
           options?.gog_gameplay_db ||
           options?.gogGameplayDb ||
@@ -8809,6 +9286,7 @@ async function ensureSchemaForApp(appid, platform = "steam", options = {}) {
     });
     try {
       const result = await ensureUbisoftOfficialSchema(appid, destDir, {
+        sourceContext: require("./utils/platform-source-paths").sourceContextForPath(options.save_path || options.ubisoft_spool_file, { sourceContext: options.sourceContext, winePrefix: options.wine_prefix }),
         archivePath:
           options?.ubisoft_achievements_archive ||
           options?.ubisoftAchievementsArchive ||
@@ -8848,6 +9326,7 @@ async function ensureSchemaForApp(appid, platform = "steam", options = {}) {
     });
     try {
       const result = await ensureEaOfficialSchema(appid, destDir, {
+        sourceContext: require("./utils/platform-source-paths").sourceContextForPath(options.save_path || options.ea_log_file, { sourceContext: options.sourceContext, winePrefix: options.wine_prefix }),
         logFilePath:
           options?.ea_log_file || options?.eaLogFile || options?.logFilePath,
         achievementSet:
@@ -8949,7 +9428,7 @@ async function ensureSchemaForApp(appid, platform = "steam", options = {}) {
           ),
         );
       }
-      replaceSchemaDirWithBackup(tempDestDir, destDir);
+      replaceSchemaDirWithBackup(tempDestDir, destDir, { preserveGogTranslations: normalizedPlatform === "gog" });
     } finally {
       try {
         fs.rmSync(tempRoot, { recursive: true, force: true });
@@ -8976,7 +9455,7 @@ async function ensureSchemaForApp(appid, platform = "steam", options = {}) {
 
 /* <root>/<gameName>/<displayName>.png (timestamp if exists) */
 async function saveFullScreenShot(gameName, achDisplayName, options = {}) {
-  if (process.platform !== "win32" && !screenshot) {
+  if (process.platform === "darwin" && !screenshot) {
     throw new Error("screenshot-desktop is not installed");
   }
   const root = await getScreenshotRootFolder();
@@ -9018,6 +9497,7 @@ function killProcessTree(pid) {
 
 const screenshotCaptureQueue = [];
 let screenshotCaptureInFlight = false;
+let linuxScreenshotCapture = null;
 
 function pumpScreenshotCaptureQueue() {
   if (screenshotCaptureInFlight) return;
@@ -9062,6 +9542,28 @@ function enqueueScreenshotCaptureTask(task, meta = {}) {
 }
 
 function captureFullScreenShotInWorker(outputPath, options = {}) {
+  if (process.platform === "linux") {
+    const monitor = options.monitor || getNotificationCaptureTarget();
+    const resolvedMonitor = monitor || notificationDisplays.resolve();
+    const monitorId = resolvedMonitor?.captureId || resolvedMonitor?.id;
+    // The saved Primary monitor preference is empty; compare the resolved
+    // target with the monitor actually captured by the running helper. Do not
+    // open another desktop capturer for an already available recording frame.
+    for (const [controller, backend] of [
+      [achievementRecorderController, "linux-recorder-frame"],
+      [linuxScreenshotController, "linux-screenshot-source"],
+    ]) {
+      if (!monitorId || !controller?.ready || controller.monitorChangePromise ||
+          controller.activeMonitorId !== monitorId) continue;
+      notificationLogger.info("notification:screenshot:capture-backend", { backend, monitorId });
+      return controller.screenshot(outputPath);
+    }
+    notificationLogger.info("notification:screenshot:capture-backend", {
+      backend: "electron-desktop-capturer", monitorId: monitorId || null,
+    });
+    linuxScreenshotCapture ||= require("./utils/linux-screenshot").createLinuxScreenshot({ desktopCapturer: require("electron").desktopCapturer, screen });
+    return linuxScreenshotCapture(outputPath, { ...options, monitor });
+  }
   const timeoutMs = Math.max(
     1000,
     Number(options.timeoutMs) ||
@@ -9128,6 +9630,7 @@ function captureFullScreenShotInWorker(outputPath, options = {}) {
         notificationLogger.info("notification:screenshot:capture-backend", {
           backend: message.captureMode || "unknown",
           hdrRequested: message.hdrRequested === true,
+          ...(message.hdrNormalization ? { hdrNormalization: message.hdrNormalization } : {}),
           monitorId: message.monitor?.captureId || message.monitor?.id || null,
           monitorBounds: message.monitor?.bounds || null,
           ...(message.fallbackError
@@ -9811,6 +10314,7 @@ ipcMain.handle("epic-official:import-library", async () => {
         accountId,
         schemaRootDir: SCHEMA_ROOT_PATH,
         timeoutMs: 15000,
+        schemaLanguages: getSchemaLanguagesFromPreferences(),
         isTitleBlacklisted: (productId, platform) =>
           isAppIdBlacklisted(productId, platform || "epic-official"),
         onProgress: (progress = {}) => {
@@ -9947,38 +10451,16 @@ ipcMain.handle("blacklist:check", async (_event, appid) => {
 });
 
 ipcMain.handle("config:get-by-appid", async (_event, appid) => {
-  const normalized = normalizeAppIdValue(appid);
+  const normalized = normalizeAppIdValue(appid && typeof appid === "object" ? appid.appid : appid);
   if (!normalized) return null;
-  try {
-    const files = fs.readdirSync(configsDir);
-    for (const f of files) {
-      if (!f.toLowerCase().endsWith(".json")) continue;
-      const cfgPath = path.join(configsDir, f);
-      try {
-        const data = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
-        const cfgAppId = normalizeAppIdValue(
-          data?.appid || data?.appId || data?.steamAppId,
-        );
-        if (cfgAppId === normalized) {
-          return {
-            name: data?.name || path.basename(f, ".json"),
-            displayName: data?.displayName || null,
-            appid: cfgAppId,
-          };
-        }
-      } catch {}
-    }
-  } catch {}
-  return null;
+  const platform = appid && typeof appid === "object" ? normalizePlatform(appid.platform) : "";
+  const matches = configMetadataCatalog.find(normalized, cachedPreferences?.language || "english", platform || "");
+  const row = matches[0]; return row ? { name: row.name, displayName: row.displayName, appid: normalized } : null;
 });
 
 ipcMain.handle("get-sound-files", () => {
-  syncSanPresetSoundsToUserSounds();
-  if (!fs.existsSync(userSoundsFolder)) return [];
-  const files = fs
-    .readdirSync(userSoundsFolder)
-    .filter((file) => isSupportedNotificationSoundFile(file));
-  return files;
+  prepareSanSounds();
+  return getAvailableNotificationSounds();
 });
 
 const XBOX_PC_AUTH_PARTITION = "persist:xbox-pc-microsoft-auth";
@@ -10377,17 +10859,19 @@ ipcMain.handle("retroachievements:import-library", async () => {
 ipcMain.handle("get-sound-path", (_event, fileName) => {
   const sanSoundPath = resolveSanSoundPath(fileName);
   if (sanSoundPath) {
-    return `file://${sanSoundPath.replace(/\\/g, "/")}`;
+    return toFileUrl(sanSoundPath);
   }
   const fullPath = path.join(app.getPath("userData"), "sounds", fileName);
-  return `file://${fullPath.replace(/\\/g, "/")}`;
+  return toFileUrl(fullPath);
 });
 
 ipcMain.handle("load-san-presets", () => {
-  syncSanPresetSoundsToUserSounds();
+  const presets = listSanPresets();
+  const prefs = prepareSanSounds(presets);
   return {
-    folder: getSanPresetsFolder(),
-    presets: listSanPresets(),
+    folder: getSanPresetsFolder(), presets,
+    soundPreferences: Object.fromEntries(SanSounds.profiles.flatMap(profile =>
+      [SanSounds.soundKey(profile), SanSounds.regularKey(profile)].map(key => [key, prefs[key] || (key.endsWith("SanSound") || key === "sanSound" ? "" : "mute")]))),
   };
 });
 
@@ -11120,6 +11604,11 @@ ipcMain.handle("presets:save-san-custom", (event, draft = {}) => {
     const theme = source.filePath
       ? JSON.parse(zip.readAsText(themeEntry))
       : structuredClone(source.theme);
+    // Preserve a recognised original's chosen layout when saving a renamed
+    // copy or replacing its logo in Customisation. Other themes get no marker.
+    if (source.customRuntime?.compatibility) {
+      theme.achievementsCompatibility = source.customRuntime.compatibility;
+    }
     if (!update) {
       theme.label = cleanName;
       theme.source = "imported";
@@ -11974,7 +12463,9 @@ function serializeProfileBackupPreview(inspected) {
 
 ipcMain.handle("profile-backup:export", async () => {
   let progressJob = null;
+  let releaseBackup;
   try {
+    releaseBackup = automaticBackupController?.acquireExternal();
     achievementCacheMetaStore.flushSync();
     await dashboardSummaryStore.flush();
     const options = {
@@ -11997,6 +12488,7 @@ ipcMain.handle("profile-backup:export", async () => {
     const destinationPath = result.filePath.toLowerCase().endsWith(".achbackup")
       ? result.filePath
       : `${result.filePath}.achbackup`;
+    await require("./utils/automatic-backup").destinationIdentity(path.dirname(destinationPath), app.getPath("userData"));
     profileBackupLogger.info("profile-backup:export-started", {
       destinationPath,
     });
@@ -12044,11 +12536,15 @@ ipcMain.handle("profile-backup:export", async () => {
       error: error?.message || String(error),
     });
     return { ok: false, error: error?.message || String(error) };
+  } finally {
+    releaseBackup?.();
   }
 });
 
 ipcMain.handle("profile-backup:choose-restore", async () => {
+  let releaseBackup;
   try {
+    releaseBackup = automaticBackupController?.acquireExternal();
     const options = {
       title: "Restore Achievements Profile Backup",
       filters: [
@@ -12089,6 +12585,8 @@ ipcMain.handle("profile-backup:choose-restore", async () => {
       error: error?.message || String(error),
     });
     return { ok: false, error: error?.message || String(error) };
+  } finally {
+    releaseBackup?.();
   }
 });
 
@@ -12103,7 +12601,9 @@ ipcMain.handle("profile-backup:restore", async (_event, payload = {}) => {
     };
   }
   let progressJob = null;
+  let releaseBackup;
   try {
+    releaseBackup = automaticBackupController?.acquireExternal();
     profileBackupLogger.info("profile-backup:restore-stage-started", {
       archivePath: selection.archivePath,
     });
@@ -12137,6 +12637,7 @@ ipcMain.handle("profile-backup:restore", async (_event, payload = {}) => {
       appVersion: staged.manifest.appVersion || null,
       ...staged.summary,
     });
+    automaticBackupController?.stop();
     setTimeout(() => {
       isQuitting = true;
       app.relaunch();
@@ -12152,7 +12653,30 @@ ipcMain.handle("profile-backup:restore", async (_event, payload = {}) => {
       error: error?.message || String(error),
     });
     return { ok: false, error: error?.message || String(error) };
+  } finally {
+    releaseBackup?.();
   }
+});
+
+function automaticBackupSender(event) {
+  return mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents && event.senderFrame === event.sender.mainFrame;
+}
+ipcMain.handle("profile-backup:auto-status", event => {
+  if (!automaticBackupSender(event)) return { phase: "failed", error: "invalid-sender" };
+  return automaticBackupController?.status() || { phase: "failed", error: automaticBackupStartupError || "unavailable" };
+});
+ipcMain.handle("profile-backup:auto-directory", async event => {
+  if (!automaticBackupSender(event) || !automaticBackupController) return { ok: false, code: "unavailable" };
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: tUi("automaticBackup.location", {}, "Backup location"), properties: ["openDirectory", "createDirectory"],
+  });
+  if (result.canceled || !result.filePaths?.[0]) return { canceled: true };
+  try { return { ok: true, directory: await automaticBackupController.confirmDestination(result.filePaths[0]) }; }
+  catch (error) { return { ok: false, code: error.code || "destination", error: error.message }; }
+});
+ipcMain.handle("profile-backup:auto-run", event => {
+  if (!automaticBackupSender(event) || !automaticBackupController) return { ok: false, code: "unavailable" };
+  return automaticBackupController.runNow();
 });
 
 ipcMain.handle("settings:changelogs:list", async (_event, payload = {}) => {
@@ -12467,7 +12991,7 @@ ipcMain.handle("saveConfig", async (event, config) => {
     } else if (
       finalSchemaDir &&
       managesSchemaPath &&
-      !schemaPathMatchesPlatform(payload.appid, nextPlatform, finalSchemaDir)
+      !schemaPathMatchesPlatform(payload.appid, integrationPlatform(payload), finalSchemaDir)
     ) {
       finalSchemaDir = null;
       payload.config_path = null;
@@ -12680,6 +13204,7 @@ ipcMain.handle("saveConfig", async (event, config) => {
               detail: "Config created",
               percent: 100,
             });
+            void queueConfigAchievementGroups(payload.name, { generated: true });
           } else {
             progressJob.fail({
               phase: "failed",
@@ -12742,7 +13267,7 @@ function resolveLocalGameHeaderPath(appid, platformArg, options = {}) {
     normalizePlatform(platformArg) || getPlatformForAppId(safeAppId);
   const baseDir = path.join(app.getPath("userData"), "images");
   const candidatePlatforms = options.primaryOnly
-    ? [platform || "steam"]
+    ? getImagePlatformCandidates(safeAppId, platform).filter(value => groupPlatform(value) === groupPlatform(platform || "steam"))
     : getImagePlatformCandidates(safeAppId, platform);
   for (const candidatePlatform of candidatePlatforms) {
     const imageDir = path.join(baseDir, candidatePlatform, safeAppId);
@@ -12791,14 +13316,11 @@ function resolveCustomHeaderPath(config) {
 }
 
 // Handler for config load
-ipcMain.handle("loadConfigs", () => {
-  ipcLogger.info("loadConfigs:request");
+const configCatalogLookupIds = new Map();
+function readConfigMetadata(file, suppliedStat) {
   const lang = cachedPreferences?.language || "english";
-  const configFiles = fs
-    .readdirSync(configsDir)
-    .filter((file) => file.endsWith(".json"));
-  const configs = configFiles.map((file) => {
     const baseName = path.basename(file, ".json");
+    configCatalogLookupIds.delete(baseName);
     const meta = {
       name: baseName,
       displayName: baseName,
@@ -12807,9 +13329,10 @@ ipcMain.handle("loadConfigs", () => {
     };
     const fullPath = path.join(configsDir, file);
     try {
-      const configStat = fs.statSync(fullPath);
+      const configStat = suppliedStat || fs.statSync(fullPath);
       meta.addedAt = configStat.birthtimeMs > 0 ? configStat.birthtimeMs : configStat.mtimeMs;
       const raw = JSON.parse(fs.readFileSync(fullPath, "utf8"));
+      configCatalogLookupIds.set(baseName, normalizeAppIdValue(raw?.appid || raw?.appId || raw?.steamAppId));
       const mapping = raw?.appid
         ? uplayToSteam.get(String(raw.appid).trim())
         : null;
@@ -12868,6 +13391,7 @@ ipcMain.handle("loadConfigs", () => {
           fs.writeFileSync(fullPath, JSON.stringify(raw, null, 2));
         } catch {}
       }
+      meta.imagePlatform = integrationPlatform(raw);
       if (raw?.displayName) {
         meta.displayName =
           getSafeLocalizedText(raw.displayName, lang) || raw.name || baseName;
@@ -12921,6 +13445,7 @@ ipcMain.handle("loadConfigs", () => {
         meta.appid = String(raw.appid);
         meta.blacklisted = isAppIdBlacklisted(meta.appid, meta.platform);
         const customPortraitPath = String(raw?.custom_cover_path || "").trim();
+        meta.custom_cover_path = customPortraitPath;
         const portraitMeta = getLocalImageMetadata(
           customPortraitPath || resolveLocalGameImagePath(meta.appid, meta.platform),
           !!customPortraitPath,
@@ -13014,14 +13539,23 @@ ipcMain.handle("loadConfigs", () => {
       });
     }
     return meta;
-  });
+}
+function loadConfigMetadata() {
+  ipcLogger.info("loadConfigs:request");
+  const lang = cachedPreferences?.language || "english";
+  const configs = configMetadataCatalog.list(lang);
   ipcLogger.info("loadConfigs:success", { count: configs.length });
   try { return configAddedTimes.observe(configs); }
   catch (error) {
     persistenceLogger.warn("config-added-times:read-failed", { error: error.message });
     return configs;
   }
+}
+configMetadataCatalog = require("./utils/config-metadata-catalog").createConfigMetadataCatalog({
+  directory: configsDir, read: readConfigMetadata, lookupId: row => configCatalogLookupIds.get(row.name),
+  onDrop: name => configCatalogLookupIds.delete(name),
 });
+ipcMain.handle("loadConfigs", loadConfigMetadata);
 
 // Handler for folder load
 ipcMain.handle("selectFolder", async () => {
@@ -13499,7 +14033,7 @@ function queuePs4RecompImportRarity(result) {
 }
 
 function resolveSteamAppIdForRarity(config = {}) {
-  const platform = normalizePlatform(config?.platform) || "steam";
+  const platform = normalizePlatform(integrationPlatform(config)) || "steam";
   const localAppId = config?.appid != null ? String(config.appid).trim() : "";
   if (platform === "uplay" || platform === "ubisoft-official") {
     let mapping = uplayToSteam.get(localAppId);
@@ -13552,6 +14086,38 @@ function reconcileAchievementPins(configName, config, snapshot) {
     return null;
   }
 }
+const AchievementGroups = require("./utils/achievement-groups");
+const achievementGroupsService = AchievementGroups.createService({
+  logger: createLogger("achievement-groups"),
+  onUpdated: file => {
+    const configName = path.basename(file, ".json");
+    broadcastToAll("achievement-groups:updated", { configName });
+    void refreshExternalPlatinumPresentation(configName).catch(error => rarityLogger.warn("platinum:group-refresh-failed", { configName, error: error.message }));
+  },
+});
+async function refreshExternalPlatinumPresentation(configName) {
+  const file = resolveConfigJsonPath(configsDir, configName);
+  if (!file) return;
+  const config = JSON.parse(await fs.promises.readFile(file, "utf8"));
+  if (config.native_platinum === true || config.platinum_achievement?.kind !== "completion") return;
+  await invalidateDashboardSummaryEntry(configName, "external-platinum-groups-updated");
+  broadcastToAll("refresh-achievements-table", { configName, skipPlatinumCheck: true });
+  if (selectedConfig === configName && overlayWindow && !overlayWindow.isDestroyed()) overlayWindow.webContents.send("load-overlay-data", configName);
+}
+AchievementGroups.configureGeneration(file => queueConfigAchievementGroups(path.basename(file, ".json"), { generated: true }));
+function publishEnrichmentStatus(kind, configName, result) {
+  try { broadcastToAll("achievement-enrichment:status", { kind, configName, state: result ? "done" : "loading",
+    ...(result ? { result: { success: result.success, code: result.code, cached: result.cached,
+      groups: result.data?.groups?.filter(group => group.type !== "update").length || 0 } } : {}) }); } catch {}
+}
+function queueConfigAchievementGroups(configName, options) {
+  const file = resolveConfigJsonPath(configsDir, configName);
+  if (!file) return Promise.resolve({ success: false, code: "config-missing" });
+  publishEnrichmentStatus("groups", configName);
+  return achievementGroupsService.enqueue(file, options).then(result => {
+    publishEnrichmentStatus("groups", configName, result); return result;
+  });
+}
 function withPlatinumProjection(handler, snapshot = false) {
   return async (event, configName, ...args) => {
     const result = await handler(event, configName, ...args);
@@ -13559,6 +14125,10 @@ function withPlatinumProjection(handler, snapshot = false) {
     try {
       const file = resolveConfigJsonPath(configsDir, configName);
       const config = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (!snapshot) {
+        result.achievementGroupsSupported = !!AchievementGroups.identity(config);
+        result.achievementGroups = AchievementGroups.readMetadata(config, result.achievements);
+      }
       result.platinumSearchSupported = PlatinumEnrichment.isSearchSupported(config);
       result.achievements = snapshot
         ? PlatinumEnrichment.augmentSnapshot(config, result.achievements)
@@ -13569,16 +14139,21 @@ function withPlatinumProjection(handler, snapshot = false) {
   };
 }
 
-function queueConfigPlatinumLookup(configName, { force = false } = {}) {
+function queueConfigPlatinumLookup(configName, { force = false, larpEnriched = false } = {}) {
   const file = resolveConfigJsonPath(configsDir, configName);
   if (!file) return Promise.resolve({ success: false, code: "config-missing" });
+  if (!force && isGeneratedConfigEnrichmentPending(file)) return Promise.resolve({ success: false, skipped: true, code: "generation-enrichment-pending" });
   try {
+    if (!force && !larpEnriched && require("./utils/larp-achievements").isConfig(JSON.parse(fs.readFileSync(file, "utf8")))) {
+      return Promise.resolve({ success: false, skipped: true, code: "generation-enrichment-pending" });
+    }
     if (!PlatinumEnrichment.isSearchSupported(JSON.parse(fs.readFileSync(file, "utf8")))) {
       return Promise.resolve({ success: false, skipped: true, code: "platform-unsupported" });
     }
   } catch { return Promise.resolve({ success: false, code: "config-read-failed" }); }
+  publishEnrichmentStatus("platinum", configName);
   return PlatinumEnrichment.findForConfig(file, { force, logger: rarityLogger,
-    languages: [resolveAchievementLanguageForConfig(configName)] }).then(async result => {
+    languages: getSchemaLanguagesFromPreferences() }).then(async result => {
     rarityLogger.info("platinum:lookup-result", { configName, success: result.success,
       kind: result.kind, code: result.code, cached: result.cached === true, sourceUrl: result.sourceUrl });
     if (result.success && !result.cached) {
@@ -13589,11 +14164,35 @@ function queueConfigPlatinumLookup(configName, { force = false } = {}) {
         overlayWindow.webContents.send("load-overlay-data", configName);
       }
     }
+    publishEnrichmentStatus("platinum", configName, result);
     return result;
   }).catch(error => {
     rarityLogger.warn("platinum:lookup-failed", { configName, code: error.code, error: error.message });
+    publishEnrichmentStatus("platinum", configName, { success: false, code: "lookup-failed" });
     return { success: false, code: "lookup-failed" };
   });
+}
+
+const larpConfigEnrichmentJobs = new Map();
+function queueLarpConfigEnrichment(result) {
+  const file = resolveConfigJsonPath(configsDir, result.name);
+  if (!file) return;
+  if (larpConfigEnrichmentJobs.has(file)) return;
+  const job = require("./utils/larp-achievements-enrichment").enqueue(file, {
+    languages: getSchemaLanguagesFromPreferences(), logger: rarityLogger,
+    isCancelled: () => !fs.existsSync(file),
+  }).then(async enriched => {
+    if (!enriched.success) return;
+    if (enriched.updated) {
+      await invalidateDashboardSummaryEntry(result.name, "larp-schema-enriched");
+      broadcastToAll("refresh-achievements-table", { configName: result.name, skipPlatinumCheck: true });
+      if (selectedConfig === result.name && overlayWindow && !overlayWindow.isDestroyed()) overlayWindow.webContents.send("load-overlay-data", result.name);
+    }
+    await queueConfigPlatinumLookup(result.name, { larpEnriched: true });
+    await queueConfigAchievementGroups(result.name, { generated: true });
+  }).catch(error => rarityLogger.warn("larp:enrichment:failed", { configName: result.name, error: error.message }))
+    .finally(() => { if (larpConfigEnrichmentJobs.get(file) === job) larpConfigEnrichmentJobs.delete(file); });
+  larpConfigEnrichmentJobs.set(file, job);
 }
 
 function withPlatinumAfterRarity(handler) {
@@ -13612,6 +14211,18 @@ ipcMain.handle("platinum:find-selected-config", async (event, configName) => {
   return queueConfigPlatinumLookup(configName.trim(), { force: true });
 });
 
+ipcMain.handle("achievement-groups:read", (_event, configName) => {
+  try {
+    const file = resolveConfigJsonPath(configsDir, configName);
+    const config = JSON.parse(fs.readFileSync(file, "utf8"));
+    return { supported: !!AchievementGroups.identity(config), data: AchievementGroups.readMetadata(config) };
+  } catch { return { supported: false, data: null }; }
+});
+ipcMain.handle("achievement-groups:refresh", (event, configName) => {
+  if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame ||
+      typeof configName !== "string" || !configName.trim()) return { success: false, code: "invalid-sender" };
+  return queueConfigAchievementGroups(configName.trim(), { force: true });
+});
 ipcMain.handle("load-achievements", withPlatinumProjection(async (event, configName, options = {}) => {
   const includeRarity = options?.includeRarity !== false;
   ipcLogger.info("load-achievements:request", { configName, includeRarity });
@@ -13782,7 +14393,7 @@ ipcMain.handle(
       }
       const config = JSON.parse(fs.readFileSync(configPath, "utf-8"));
 
-      const normalizedPlatform = normalizePlatform(config?.platform);
+      const normalizedPlatform = normalizePlatform(integrationPlatform(config));
       const cacheFallbackPlatforms = new Set([
         "ps3recomp", "ps4recomp",
         "pcports",
@@ -13803,6 +14414,7 @@ ipcMain.handle(
         "markerpatch",
         "madnesspatch",
         "xlivelessness",
+        "xlive-steamworks",
       ]);
       const getCacheFallback = async () =>
         (await loadPreviousAchievements(configName, normalizedPlatform)) || {};
@@ -13824,6 +14436,11 @@ ipcMain.handle(
         return mergeManualAchievementOverrides(snapshot || {}, cached || {});
       };
 
+      if (fh2Achievements.isConfig(config)) {
+        const cached = await getCacheFallback();
+        const parsed = fh2Achievements.loadConfigSnapshot(config, cached);
+        return { achievements: await applyManualOverridesForReturn(parsed.snapshot, null, cached), save_path: config.save_path };
+      }
       if (normalizedPlatform === "xbox-pc") {
         const cached = await getCacheFallback();
         const titleId = String(
@@ -13918,6 +14535,18 @@ ipcMain.handle(
             error: error?.message || String(error),
           };
         }
+      }
+
+      if (xliveSteamworks.isConfig(config)) {
+        const file = config.xls_active_state_file || xliveSteamworks.listAllStateFiles(config)[0]?.filePath;
+        const cacheOptions = file ? { filePath: file, savePath: path.dirname(file) } : null;
+        const cached = await loadPreviousAchievements(configName, normalizedPlatform, cacheOptions) || {};
+        const parsed = file && xliveSteamworks.isExpectedStateFile(config, file)
+          ? xliveSteamworks.readSnapshot(file, cached) : null;
+        return {
+          achievements: await applyManualOverridesForReturn(parsed?.valid ? parsed.snapshot : cached, cacheOptions, cached),
+          save_path: file ? path.dirname(file) : config.save_path || "",
+        };
       }
 
       if (normalizedPlatform === "xenia") {
@@ -14534,7 +15163,7 @@ ipcMain.handle(
           };
         }
         try {
-          const parsed = readEaDesktopVerboseLog(logFilePath);
+          const parsed = readEaDesktopVerboseLog(logFilePath, resolved);
           const entry = resolveEaOfficialAchievementSetForAppId(config.appid, {
             achievementSet: config?.ea_achievement_set || "",
             savePath: logsRoot,
@@ -14818,7 +15447,7 @@ ipcMain.handle(
       if (
         normalizedPlatform === "markerpatch" ||
         normalizedPlatform === "madnesspatch" ||
-        normalizedPlatform === "xlivelessness"
+        (normalizedPlatform === "xlivelessness" || normalizedPlatform === "xlive-steamworks")
       ) {
         const cached = await loadPreviousAchievements(
           configName,
@@ -14850,8 +15479,8 @@ function collectConfigSaveDeletionDirectories({
   configData,
 }) {
   const appidStr = String(appid || "").trim();
-  // A Kyty config owns the active user's set files, never the whole title directory.
-  if (["ps3recomp", "ps4recomp", "kytyps5", "x360recomp", "pcports"].includes(normalizePlatform(platform))) return [];
+  // These sources own individual progress files, never a whole title directory.
+  if (["ps3recomp", "ps4recomp", "kytyps5", "x360recomp", "pcports", "shadps4"].includes(normalizePlatform(platform))) return [];
   if (!appidStr) return [];
   const targets = new Set();
   const addTarget = (candidate) => {
@@ -14877,14 +15506,6 @@ function collectConfigSaveDeletionDirectories({
   if (platform === "rpcs3") {
     const trophyDir = resolveRpcs3TrophyDirForConfig(configData || {});
     addTarget(trophyDir);
-  } else if (platform === "shadps4") {
-    const trophyDir =
-      typeof configData?.trophy_path === "string" && configData.trophy_path
-        ? configData.trophy_path
-        : saveBase;
-    if (trophyDir && path.isAbsolute(trophyDir)) {
-      addTarget(path.dirname(path.dirname(trophyDir)));
-    }
   }
 
   return Array.from(targets);
@@ -14920,6 +15541,7 @@ ipcMain.handle("delete-config", async (_event, payload) => {
   let saveDeletionTargets = [];
   let configFileDeleted = false;
   let deletedConfigIdentity = null;
+  let artworkDeletionPath = null;
   let configStateRefreshAttempted = false;
   const refreshDeletedConfigState = async () => {
     if (
@@ -14983,6 +15605,12 @@ ipcMain.handle("delete-config", async (_event, payload) => {
     const configPath = resolveConfigJsonPath(configsDir, configName);
     //const configPath = path.join(process.env.APPDATA, 'Achievements', 'configs', `${safe}.json`);
     if (fs.existsSync(configPath)) {
+      artworkDeletionPath = path.resolve(configPath);
+      artworkDeletingConfigs.add(artworkDeletionPath);
+      await Promise.all([
+        gameArtworkService.cancelConfig(artworkDeletionPath),
+        dashboardAssetService.cancelConfig(artworkDeletionPath),
+      ]);
       let configData = null;
       try {
         configData = JSON.parse(fs.readFileSync(configPath, "utf8"));
@@ -14993,21 +15621,21 @@ ipcMain.handle("delete-config", async (_event, payload) => {
         });
       }
       const appid =
-        (normalizePlatform(configData?.platform) === "ps4recomp"
+        (normalizePlatform(integrationPlatform(configData)) === "ps4recomp"
           ? sanitizeAppIdForPlatform(configData?.appid, "ps4recomp") : "") ||
-        (normalizePlatform(configData?.platform) === "ps3recomp"
+        (normalizePlatform(integrationPlatform(configData)) === "ps3recomp"
           ? sanitizeAppIdForPlatform(configData?.appid, "ps3recomp") : "") ||
-        (normalizePlatform(configData?.platform) === "pcports"
+        (normalizePlatform(integrationPlatform(configData)) === "pcports"
           ? sanitizeAppIdForPlatform(configData?.appid, "pcports") : "") ||
-        (normalizePlatform(configData?.platform) === "kytyps5"
+        (normalizePlatform(integrationPlatform(configData)) === "kytyps5"
           ? sanitizeAppIdForPlatform(configData?.appid, "kytyps5") : "") ||
         sanitizeAppId(configData?.appid) ||
         sanitizeAppId(configData?.appId) ||
         sanitizeAppId(configData?.steamAppId) ||
         "";
       const inferredConfigPlatform =
-        inferOfficialPlatformFromMarkers(configData) ||
-        normalizePlatform(configData?.platform);
+        (isGroupedIntegration(configData) ? integrationPlatform(configData) : inferOfficialPlatformFromMarkers(configData)) ||
+        normalizePlatform(integrationPlatform(configData));
       const platform =
         inferredConfigPlatform || getPlatformForAppId(appid) || "steam";
       const isFf7LocalAchievementSource = isFf7AchievementDatConfig(configData);
@@ -15029,6 +15657,7 @@ ipcMain.handle("delete-config", async (_event, payload) => {
           "markerpatch",
           "madnesspatch",
           "xlivelessness",
+          "xlive-steamworks",
         ].includes(platform);
       if (deleteSaveFiles && !skipSaveDirectoryDeletion) {
         saveDeletionTargets = collectConfigSaveDeletionDirectories({
@@ -15247,24 +15876,6 @@ ipcMain.handle("delete-config", async (_event, payload) => {
             }
             return false;
           };
-          const deleteAllMatching = async (dir, matcher) => {
-            if (!dir || typeof dir !== "string") return;
-            try {
-              const entries = fs.readdirSync(dir);
-              for (const name of entries) {
-                if (matcher(name)) {
-                  await deleteFile(path.join(dir, name));
-                }
-              }
-            } catch (err) {
-              pushDeleteWarning("delete-config:save-scan-failed", {
-                configName,
-                dir,
-                error: err?.message || String(err),
-              });
-            }
-          };
-
           const appidStr = String(appid || "").trim();
           const saveBase = savePath || "";
           const appidDirs = new Set(saveDeletionTargets);
@@ -15289,12 +15900,16 @@ ipcMain.handle("delete-config", async (_event, payload) => {
               const tropusr = resolveTropusrPathForConfig(configData || {});
               await deleteFile(tropusr);
             } else if (platform === "shadps4") {
-              const trophyDir = saveBase || "";
-              if (trophyDir) {
-                const xmlDir = path.join(trophyDir, "Xml");
-                await deleteAllMatching(xmlDir, (n) =>
-                  /^trop(_\d{2})?\.xml$/i.test(n),
-                );
+              try {
+                for (const file of collectShadPs4SaveDeletionFiles(configData || {})) {
+                  await deleteFile(file);
+                }
+              } catch (err) {
+                pushDeleteWarning("delete-config:save-scan-failed", {
+                  configName,
+                  path: configData?.shadps4_progress_path || saveBase,
+                  error: err?.message || String(err),
+                });
               }
             } else if (platform === "xenia") {
               const gpd = resolveGpdPathForConfig(configData || {});
@@ -15370,47 +15985,51 @@ ipcMain.handle("delete-config", async (_event, payload) => {
     });
     return { success: false, error: error.message };
   } finally {
-    await refreshDeletedConfigState();
-    if (configFileDeleted && deletedConfigIdentity) {
-      const resetResult = resetMainPlatinumNotificationState(
-        deletedConfigIdentity,
-      );
-      let watcherResetResult = null;
-      try {
-        watcherResetResult =
-          watchedFoldersApi?.resetPlatinumState?.(deletedConfigIdentity) ||
-          null;
-      } catch (error) {
-        logDeleteWarn("delete-config:platinum-state-reset-failed", {
+    try {
+      await refreshDeletedConfigState();
+      if (configFileDeleted && deletedConfigIdentity) {
+        const resetResult = resetMainPlatinumNotificationState(
+          deletedConfigIdentity,
+        );
+        let watcherResetResult = null;
+        try {
+          watcherResetResult =
+            watchedFoldersApi?.resetPlatinumState?.(deletedConfigIdentity) ||
+            null;
+        } catch (error) {
+          logDeleteWarn("delete-config:platinum-state-reset-failed", {
+            configName: deletedConfigIdentity.configName,
+            appid: deletedConfigIdentity.appid || null,
+            error: error?.message || String(error),
+          });
+        }
+        logDeleteInfo("delete-config:platinum-state-reset", {
           configName: deletedConfigIdentity.configName,
           appid: deletedConfigIdentity.appid || null,
-          error: error?.message || String(error),
+          main: resetResult,
+          watcher: watcherResetResult,
         });
       }
-      logDeleteInfo("delete-config:platinum-state-reset", {
-        configName: deletedConfigIdentity.configName,
-        appid: deletedConfigIdentity.appid || null,
-        main: resetResult,
-        watcher: watcherResetResult,
-      });
-    }
-    if (deletionGuardToken && watchedFoldersApi?.endConfigDeletion) {
-      try {
-        await watchedFoldersApi.endConfigDeletion(deletionGuardToken, {
-          settleMs: 800,
-          timeoutMs: 60000,
-        });
-        logDeleteInfo("delete-config:generation-guard:released", {
-          configName,
-          appid: deletionGuardToken.appid || null,
-        });
-      } catch (error) {
-        logDeleteWarn("delete-config:generation-guard-release-failed", {
-          configName,
-          appid: deletionGuardToken.appid || null,
-          error: error?.message || String(error),
-        });
+      if (deletionGuardToken && watchedFoldersApi?.endConfigDeletion) {
+        try {
+          await watchedFoldersApi.endConfigDeletion(deletionGuardToken, {
+            settleMs: 800,
+            timeoutMs: 60000,
+          });
+          logDeleteInfo("delete-config:generation-guard:released", {
+            configName,
+            appid: deletionGuardToken.appid || null,
+          });
+        } catch (error) {
+          logDeleteWarn("delete-config:generation-guard-release-failed", {
+            configName,
+            appid: deletionGuardToken.appid || null,
+            error: error?.message || String(error),
+          });
+        }
       }
+    } finally {
+      if (artworkDeletionPath) artworkDeletingConfigs.delete(artworkDeletionPath);
     }
   }
 });
@@ -15830,13 +16449,24 @@ ipcMain.handle("schema:regenerate", async (event, payload) => {
         "",
     ).trim();
 
-    let platform =
-      normalizePlatform(payload?.platform) ||
-      normalizePlatform(config?.platform);
+    let platform = isGroupedIntegration(config)
+      ? normalizePlatform(integrationPlatform(config))
+      : normalizePlatform(payload?.platform) || normalizePlatform(config?.platform);
     if (!platform && /[a-f]/i.test(rawAppId)) {
       platform = "epic";
     }
     platform = platform || "steam";
+    if (fh2Achievements.isConfig(config)) {
+      if (isAppIdBlacklisted(config.appid, "xbox-pc")) return { success: false, message: tUi("main.message.appidBlacklisted", { appid: config.appid }) };
+      const result = await fh2Achievements.generateConfig(fh2Achievements.gameFromConfig(config), configsDir, {
+        force: true, isCancelled: () => !fs.existsSync(cfgFile) || isAppIdBlacklisted(config.appid, "xbox-pc"),
+      });
+      await invalidateDashboardSummaryEntry(result.name, "fh2-schema-regenerated");
+      broadcastToAll("configs:changed");
+      broadcastToAll("refresh-achievements-table", result.name);
+      if (overlayWindow && !overlayWindow.isDestroyed()) overlayWindow.webContents.send("load-overlay-data", result.name);
+      return { success: true, configName: result.name, appid: result.appid, platform: "xbox-pc", schemaDir: result.config_path };
+    }
     if (platform === "ps4recomp") {
       return { success: false, message: tUi("main.message.schemaPs4RecompRescan", {}, "Rescan the PS4 port installation folder to regenerate its schema.") };
     }
@@ -15950,6 +16580,13 @@ ipcMain.handle("schema:regenerate", async (event, payload) => {
       return { success: false, message, blacklisted: true };
     }
 
+    if (platform === xliveSteamworks.PLATFORM) {
+      const result = await watchedFoldersApi?.regenerateGfwlConfig?.(safeName);
+      const success = !!result && !result.error && !result.blacklisted && !result.configDeleting && !!result.config;
+      if (!success) ipcLogger.warn("xlive-steamworks:regenerate-failed", { config: safeName, error: result?.error?.message || "Local source unavailable" });
+      return { success, message: tUi(success ? "main.message.schemaRegenerateSuccess" : "main.message.schemaRegenerateFailed") };
+    }
+
     progressJob = createGenerationProgressJob({
       kind: "schema-regenerate",
       scope: "single",
@@ -15965,7 +16602,7 @@ ipcMain.handle("schema:regenerate", async (event, payload) => {
 
     const destDir = resolveSchemaDirForPlatform(appid, platform);
     config.appid = appid;
-    config.platform = platform;
+    config.platform = groupPlatform(platform);
     config.config_path = destDir;
 
     try {
@@ -16003,6 +16640,7 @@ ipcMain.handle("schema:regenerate", async (event, payload) => {
       if (platform === "epic-official") {
         schemaResult = await ensureEpicOfficialSchema(appid, destDir, {
           ...config,
+          schemaLanguages: getSchemaLanguagesFromPreferences(),
           userDataDir: app.getPath("userData"),
           productId: config?.epic_product_id || config?.epicProductId,
           sandboxId:
@@ -16017,6 +16655,16 @@ ipcMain.handle("schema:regenerate", async (event, payload) => {
           detail: "Generating schema",
           percent: 90,
         });
+      } else if (platform === "gog-official") {
+        schemaResult = await ensureGogOfficialSchema(appid, destDir, {
+          userDataDir: app.getPath("userData"),
+          schemaLanguages: getSchemaLanguagesFromPreferences(),
+          sourceContext: require("./utils/platform-source-paths").sourceContextForPath(config.save_path || config.gog_gameplay_db, { sourceContext: config.sourceContext, winePrefix: config.wine_prefix }),
+          gameplayDbPath: config.gog_gameplay_db || config.gogGameplayDb,
+          clientId: config.gog_client_id || config.gogClientId,
+          userId: config.gog_user_id || config.gogUserId,
+        });
+        progressJob?.update({ phase: "generatingSchema", detail: "Generating schema", percent: 90 });
       } else {
         const tempRoot = createSchemaRegenerateTempRoot(platform, appid);
         const tempDestDir = path.join(tempRoot, platform, appid);
@@ -16070,7 +16718,7 @@ ipcMain.handle("schema:regenerate", async (event, payload) => {
               ),
             );
           }
-          replaceSchemaDirWithBackup(tempDestDir, destDir);
+          replaceSchemaDirWithBackup(tempDestDir, destDir, { preserveGogTranslations: platform === "gog" });
         } finally {
           try {
             fs.rmSync(tempRoot, { recursive: true, force: true });
@@ -16131,6 +16779,7 @@ ipcMain.handle("schema:regenerate", async (event, payload) => {
         config_path: destDir,
       });
       void queueConfigPlatinumLookup(safeName);
+      void queueConfigAchievementGroups(safeName, { generated: true });
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send("refresh-achievements-table", safeName);
       }
@@ -16286,11 +16935,29 @@ let tray = null;
 let trayMenuWindow = null;
 let isQuitting = false;
 const ICON_PATH = app.isPackaged
-  ? path.join(process.resourcesPath, "icon.ico") // in installer: resources\icon.ico
-  : path.join(__dirname, "icon.ico");
+  ? process.platform === "win32" ? path.join(process.resourcesPath, "icon.ico") : path.join(app.getAppPath(), "assets", "icon.png")
+  : path.join(__dirname, process.platform === "win32" ? "icon.ico" : "assets/icon.png");
 const ICON_PNG_PATH = app.isPackaged
   ? path.join(app.getAppPath(), "assets", "icon.png") // in installer: resources\app.asar\assets\icon.png
   : path.join(__dirname, "assets", "icon.png");
+// Decode in Electron so native Linux consumers receive pixels, including when
+// the packaged source is inside app.asar rather than a filesystem PNG.
+function loadLinuxAppIcon() {
+  const image = nativeImage.createFromPath(ICON_PNG_PATH);
+  if (image.isEmpty()) {
+    appLogger.warn("platform:icon:unavailable", { path: ICON_PNG_PATH });
+    return image;
+  }
+  return image.resize({ width: 256, height: 256 });
+}
+const LINUX_APP_ICON = process.platform === "linux" ? loadLinuxAppIcon() : null;
+function loadMacTrayIcon() {
+  const image = nativeImage.createFromPath(ICON_PNG_PATH);
+  if (image.isEmpty()) throw new Error("Achievements menu bar icon is unavailable");
+  const icon = image.resize({ width: 18, height: 18, quality: "best" });
+  icon.addRepresentation({ scaleFactor: 2, buffer: image.resize({ width: 36, height: 36, quality: "best" }).toPNG() });
+  return icon;
+}
 const TRAY_MENU_WIDTH = 180;
 const TRAY_MENU_HEIGHT = 170;
 const TRAY_MENU_HEIGHT_WITH_RESUME = 220;
@@ -16366,6 +17033,7 @@ function refreshRecentTrayGames() {
           lastPlayedAt: entry.lastPlayedAt, canPlay: Boolean(String(entry.config.executable || "").trim()),
           icon: await getRecentTrayGameIcon(entry.config) })));
         trayRecentGames = next;
+        if (process.platform !== "win32") updateNativeTrayMenu();
         if (trayMenuWindow && !trayMenuWindow.isDestroyed()) {
           trayMenuWindow.webContents.send("tray:recent-games-changed", next);
           if (trayMenuWindow.isVisible()) positionTrayMenu();
@@ -16447,15 +17115,24 @@ function applyTrayMenuScale() {
   });
 }
 function showMainWindowRespectingPrefs() {
+  if (process.platform === "darwin") {
+    if (isQuitting) return;
+    app.show();
+  }
   if (!mainWindow || mainWindow.isDestroyed()) {
     createMainWindow({ forceShow: true });
     return;
   }
   const prefs = readPrefsSafe();
+  if (process.platform === "darwin" && mainWindow.isMinimized()) mainWindow.restore();
   if (prefs.startMaximized) {
     mainWindow.maximize();
   }
   mainWindow.show();
+  if (process.platform === "darwin") {
+    mainWindow.focus();
+    windowLogger.info("macos:main-window:reopened", { visible: mainWindow.isVisible(), minimized: mainWindow.isMinimized() });
+  }
 }
 
 function createAppNavigationRoute(route = {}, source = "unknown") {
@@ -16672,6 +17349,7 @@ function flushPendingOverlayNotificationNavigation() {
 }
 
 function requestOverlayNotificationNavigation(route, options = {}) {
+  if (process.platform === "linux" && !getPlatformCapabilities().overlay) return false;
   const source = String(options?.source || route?.source || "notification");
   const normalized = createAppNavigationRoute(route, source);
   if (!normalized?.achievementId) {
@@ -17104,11 +17782,32 @@ async function resumeStartupFromTray() {
   );
 }
 
-function createTray() {
-  tray = new Tray(ICON_PATH);
-  tray.setToolTip("Achievements App");
-  createTrayMenuWindow();
+function updateNativeTrayMenu() {
+  if (process.platform === "win32" || !tray || tray.isDestroyed()) return;
+  tray.setContextMenu(Menu.buildFromTemplate([
+    ...trayRecentGames.map(game => ({ label: game.name, submenu: [
+      { label: tUi("trayMenuShow", {}, "Show"), click: () => requestAppNavigation({ configName: game.configName }, { source: "tray-recent-game" }) },
+      { label: tUi("play", {}, "Play"), enabled: game.canPlay, click: () => void launchConfiguredExecutable({ configName: game.configName }) },
+    ] })),
+    ...(trayRecentGames.length ? [{ type: "separator" }] : []),
+    { label: tUi("trayMenuShow", {}, "Show"), click: () => showMainWindowRespectingPrefs() },
+    { label: tUi("trayMenuResumeStartup", {}, "Resume Startup"), visible: shouldShowTrayResumeStartup(), click: () => void resumeStartupFromTray() },
+    { label: tUi("trayMenuSettings", {}, "Settings"), click: () => openSettingsFromTray() },
+    { type: "separator" },
+    { label: tUi("trayMenuQuit", {}, "Quit"), click: () => { isQuitting = true; app.quit(); } },
+  ]));
+}
 
+function createTray() {
+  tray = new Tray(process.platform === "darwin" ? loadMacTrayIcon() : process.platform === "linux" ? LINUX_APP_ICON : ICON_PATH);
+  tray.setToolTip("Achievements App");
+  if (process.platform !== "win32") {
+    updateNativeTrayMenu();
+    // macOS opens the native status menu on click. Its Show item explicitly
+    // restores the window; opening/focusing it on the same click closes the menu.
+    if (process.platform !== "darwin") tray.on("click", () => showMainWindowRespectingPrefs());
+    return;
+  }
   tray.on("click", () => {
     toggleTrayMenu();
   });
@@ -17153,10 +17852,12 @@ function createMainWindow(options = {}) {
       error: error?.message || String(error),
     });
   }
+  if (process.platform === "linux") initialWindowBounds = resolveMainWindowBounds(initialWindowBounds, screen.getAllDisplays(), screen.getPrimaryDisplay());
   const initialScale = getDisplayScaleForBounds(initialWindowBounds);
   const initialZoomFactor = initialZoom / (initialScale || 1);
   mainWindow = new BrowserWindow({
     ...initialWindowBounds,
+    ...(process.platform === "linux" ? { icon: LINUX_APP_ICON } : {}),
     frame: false,
     show: false,
     transparent: false,
@@ -17191,7 +17892,8 @@ function createMainWindow(options = {}) {
       const prefs = fs.existsSync(preferencesPath)
         ? JSON.parse(fs.readFileSync(preferencesPath, "utf-8"))
         : {};
-      const startupPresentation = resolveMainWindowStartupPresentation(prefs, {
+      const startupPrefs = process.platform === "linux" && process.argv.includes("--start-in-tray") ? { ...prefs, startInTray: true } : prefs;
+      const startupPresentation = resolveMainWindowStartupPresentation(startupPrefs, {
         forceShow: forceShowOnLoad,
       });
       const zoom = Number(prefs.windowZoomFactor) || 1;
@@ -17221,6 +17923,11 @@ function createMainWindow(options = {}) {
     );
   });
   global.mainWindow = mainWindow;
+  const sendDashboardVisibility = () => {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed())
+      mainWindow.webContents.send("dashboard:window-visibility", mainWindow.isVisible() && !mainWindow.isMinimized());
+  };
+  for (const event of ["show", "hide", "minimize", "restore"]) mainWindow.on(event, sendDashboardVisibility);
 
   // Track window state changes
   mainWindow.on("maximize", () => {
@@ -17301,7 +18008,8 @@ function createMainWindow(options = {}) {
       cachedPreferences?.closeToTray === true || global.closeToTray === true;
     if (shouldCloseToTray) {
       e.preventDefault();
-      mainWindow.hide();
+      if (process.platform === "linux") minimizeWindow({ toTray: true, source: "native-close" });
+      else mainWindow.hide();
     }
   });
 
@@ -17540,8 +18248,9 @@ function getNotificationTimingPreferences(
   if (validScale && validDuration) return { scale, duration };
 
   const progressStyle = profile === "progress" ? parseProgressPreset(selection.progressPreset ?? prefs.progressPreset) : null;
-  const preset = progressStyle?.preset || selection.preset ||
+  let preset = progressStyle?.preset || selection.preset ||
     prefs[profile === "main" ? "preset" : `${profile}Preset`] || prefs.preset || "default";
+  if (process.platform === "linux") preset = LinuxNotificationRouting.fallback(preset, profile, prefs);
   const sanPreset = progressStyle?.sanPreset ?? selection.sanPreset ??
     prefs[profile === "main" ? "sanPreset" : `${profile}SanPreset`] ?? "";
   const useSanPreset = progressStyle ? progressStyle.type === "san" : selection.useSanPreset ?? (prefs.useSanPreset === true);
@@ -17625,6 +18334,21 @@ function configureNotificationAnimationAnchor(anchor) {
   for (const [key, value] of Object.entries({ screenX: anchor.x, screenLeft: anchor.x, screenY: anchor.y, screenTop: anchor.y })) {
     try { Object.defineProperty(window, key, { configurable: true, get: () => value }); } catch {}
   }
+}
+
+function applyMacNotificationWindowPolicy(win, kind) {
+  if (process.platform !== "darwin") return;
+  // Electron's NSPanel already supports fullscreen Spaces. Set the workspace
+  // flags without transforming the entire app (and toggling its Dock icon).
+  win.setVisibleOnAllWorkspaces(true, {
+    visibleOnFullScreen: true,
+    skipTransformProcessType: true,
+  });
+  notificationLogger.info("notification:macos:window-policy", {
+    kind, type: "panel", focusable: false, level: "screen-saver",
+    visibleOnFullScreen: true, skipTransformProcessType: true,
+    bounds: win.getBounds(),
+  });
 }
 
 function createNotificationWindow(message) {
@@ -17774,7 +18498,7 @@ function createNotificationWindow(message) {
     fullscreenable: false,
     skipTaskbar: true,
     hasShadow: false,
-    type: "notification",
+    type: process.platform === "darwin" ? "panel" : "notification",
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       partition: "achievements-notifications",
@@ -17783,6 +18507,15 @@ function createNotificationWindow(message) {
       backgroundThrottling: false,
     },
   });
+
+  const lifecycle = NotificationLifecycle.attach(notificationWindow, { durationMs: message.durationMs, logger: notificationLogger,
+    details: { preset, notificationProfile: message.notificationProfile || "main", configName: message.configName || "", name: message.name || "" } });
+  lifecycle.onStarted(() => {
+    if (process.platform === "linux") linuxNotificationRecording.dispatched(notificationWindow.webContents.id);
+    if (process.platform === "darwin") macNotificationRecording.dispatched(notificationWindow.webContents.id);
+  });
+  if (process.platform === "linux") linuxWindowDiagnostics.track(notificationWindow, { kind: message.notificationType || "achievement", position,
+    display: targetDisplay, requestedBounds: { x, y, width: scaledWidth, height: scaledHeight } });
 
   if (isSanNotification && message.sanTheme.id) {
     const id = message.sanTheme.id;
@@ -17794,7 +18527,8 @@ function createNotificationWindow(message) {
     });
   }
   notificationWindow.setAlwaysOnTop(true, "screen-saver");
-  notificationWindow.setVisibleOnAllWorkspaces(true);
+  if (process.platform === "darwin") applyMacNotificationWindowPolicy(notificationWindow, message.notificationType || "achievement");
+  else notificationWindow.setVisibleOnAllWorkspaces(true);
   notificationWindow.setFullScreenable(false);
   notificationWindow.setFocusable(false);
   notificationWindow.setIgnoreMouseEvents(true, { forward: true });
@@ -17808,122 +18542,138 @@ function createNotificationWindow(message) {
   }
   if (!isSanNotification)
     notificationWindow.webContents.setZoomFactor(presetScale);
-  notificationWindow.loadFile(presetHtml);
-  notificationWindow.showInactive();
-  windowLogger.info("create-notification-window:load-file", {
-    presetHtml,
-    bounds: { x, y, width: scaledWidth, height: scaledHeight },
-    notificationProfile: message.notificationProfile || "main",
-    ...placement,
-  });
-
-  notificationWindow.webContents.on("did-finish-load", async () => {
-    // Navigation restores Chromium's origin zoom; apply the preset scale here.
-    if (!isSanNotification) {
-      notificationWindow.webContents.setZoomFactor(presetScale);
-      try {
-        await applyNativePresetViewport(notificationWindow, nativeGeometry, nativeViewportFrame);
-        if (placement.notificationOffsetX || placement.notificationOffsetY) {
+  notificationWindow.webContents.once("did-finish-load", async () => {
+    try {
+      if (notificationWindow.isDestroyed()) return;
+      lifecycle.loaded();
+      // Navigation restores Chromium's origin zoom; apply the preset scale here.
+      if (!isSanNotification) {
+        notificationWindow.webContents.setZoomFactor(presetScale);
+        try {
+          await applyNativePresetViewport(notificationWindow, nativeGeometry, nativeViewportFrame);
+          if (placement.notificationOffsetX || placement.notificationOffsetY) {
+            await notificationWindow.webContents.executeJavaScript(
+              `(${configureNotificationAnimationAnchor.toString()})(${JSON.stringify(animationAnchor)});`,
+            );
+          }
+        }
+        catch (error) {
+          if (notificationWindow.isDestroyed()) return;
+          notificationLogger.warn("notification:layout-viewport-failed", { error: error?.message || String(error) });
+        }
+      }
+      const iconPathToSend =
+        message.iconPath ||
+        (message.icon ? path.join(message.config_path, message.icon) : "");
+      if (!isSanNotification) {
+        const urls = [iconPathToSend, message.headerPath, message.gameIconPath].filter(Boolean).map(file => {
+          try { return /^[a-z][a-z\d+.-]*:\/\//i.test(file) ? file : pathToFileURL(file).href; } catch { return ""; }
+        });
+        await notificationWindow.webContents.executeJavaScript(`(${NotificationLifecycle.prepareAssets.toString()})(${JSON.stringify(urls)})`);
+      } else {
+        await notificationWindow.webContents.executeJavaScript(`window.__achievementsPrepareNotificationAssets = ${NotificationLifecycle.prepareAssets.toString()}; void 0;`);
+      }
+      const durationMs = Number(message?.durationMs);
+      if (Number.isFinite(durationMs) && durationMs > 0) {
+        try {
           await notificationWindow.webContents.executeJavaScript(
-            `(${configureNotificationAnimationAnchor.toString()})(${JSON.stringify(animationAnchor)});`,
+            `(function(){const meta=document.querySelector('meta[name="duration"]');if(meta){meta.content='${Math.round(
+              durationMs,
+            )}';}})();`,
+            true,
+          );
+        } catch (err) {
+          windowLogger.warn(
+            "create-notification-window:duration-override-failed",
+            {
+              error: err?.message || String(err),
+            },
           );
         }
       }
-      catch (error) {
-        if (notificationWindow.isDestroyed()) return;
-        notificationLogger.warn("notification:layout-viewport-failed", { error: error?.message || String(error) });
+      {
+        try {
+          const { installNotificationRecordVisibility } = require("./utils/notification-record-visibility");
+          await notificationWindow.webContents.executeJavaScript(
+            `(${installNotificationRecordVisibility.toString()})(${JSON.stringify({ displayName: message.displayName, durationMs: message.durationMs,
+              lifecycleToken: lifecycle.token, waitForStart: true, recordRequested: message.recordRequested === true })})`,
+          );
+        } catch (error) {
+          recordLogger.warn(process.platform === "linux" ? "achievement-recorder:visibility-install-failed" : "external-replay:visibility-install-failed", { error: error?.message || String(error) });
+        }
       }
-    }
-    const iconPathToSend =
-      message.iconPath ||
-      (message.icon ? path.join(message.config_path, message.icon) : "");
-    const durationMs = Number(message?.durationMs);
-    if (Number.isFinite(durationMs) && durationMs > 0) {
-      try {
-        await notificationWindow.webContents.executeJavaScript(
-          `(function(){const meta=document.querySelector('meta[name="duration"]');if(meta){meta.content='${Math.round(
-            durationMs,
-          )}';}})();`,
-          true,
-        );
-      } catch (err) {
-        windowLogger.warn(
-          "create-notification-window:duration-override-failed",
-          {
-            error: err?.message || String(err),
-          },
-        );
+      if (message.screenshotRequested === true) {
+        try {
+          const { installNotificationScreenshotReadiness } = require("./utils/notification-screenshot-readiness");
+          await notificationWindow.webContents.executeJavaScript(
+            `(${installNotificationScreenshotReadiness.toString()})(${JSON.stringify({
+              displayName: message.displayName, durationMs: message.durationMs,
+              san: isSanNotification, sanPreset: message.sanTheme?.preset || "",
+              waitForStart: true,
+            })})`,
+          );
+        } catch (error) {
+          notificationLogger.warn("notification:screenshot:readiness-install-failed", {
+            error: error?.message || String(error),
+          });
+        }
       }
-    }
-    if (message.recordRequested === true) {
-      try {
-        const { installNotificationRecordVisibility } = require("./utils/notification-record-visibility");
-        await notificationWindow.webContents.executeJavaScript(
-          `(${installNotificationRecordVisibility.toString()})(${JSON.stringify({ displayName: message.displayName, durationMs: message.durationMs })})`,
-        );
-      } catch (error) {
-        recordLogger.warn("external-replay:visibility-install-failed", { error: error?.message || String(error) });
+      if (message.notificationType === "progress") {
+        try {
+          await notificationWindow.webContents.executeJavaScript(`(${installProgressNotificationRenderer.toString()})()`);
+        } catch (error) {
+          notificationLogger.warn("progress-preset:renderer-install-failed", { error: error?.message || String(error) });
+          notificationWindow.close();
+          return;
+        }
       }
-    }
-    if (message.screenshotRequested === true) {
-      try {
-        const { installNotificationScreenshotReadiness } = require("./utils/notification-screenshot-readiness");
-        await notificationWindow.webContents.executeJavaScript(
-          `(${installNotificationScreenshotReadiness.toString()})(${JSON.stringify({
-            displayName: message.displayName, durationMs: message.durationMs,
-            san: isSanNotification, sanPreset: message.sanTheme?.preset || "",
-          })})`,
-        );
-      } catch (error) {
-        notificationLogger.warn("notification:screenshot:readiness-install-failed", {
-          error: error?.message || String(error),
-        });
-      }
-    }
-    if (message.notificationType === "progress") {
-      try {
-        await notificationWindow.webContents.executeJavaScript(`(${installProgressNotificationRenderer.toString()})()`);
-      } catch (error) {
-        notificationLogger.warn("progress-preset:renderer-install-failed", { error: error?.message || String(error) });
-        notificationWindow.close();
-        return;
-      }
-    }
-    notificationWindow.webContents.send("show-notification", {
-      notificationType: message.notificationType || "achievement",
-      progressValues: message.notificationType === "progress" ? getProgressValues(message) : null,
-      name: message.name || "",
-      hidden: sanTruthy(message.hidden),
-      displayName: message.displayName,
-      description: message.description,
-      iconPath: iconPathToSend,
-      headerPath: message.headerPath || "",
-      gameIconPath: message.gameIconPath || "",
-      sanTheme: message.sanTheme || null,
-      appid: message.appid || null,
-      platform: message.platform || null,
-      configName: message.configName || "",
-      gameName: message.gameName || "",
-      config_path: message.config_path || "",
-      points: message.points,
-      rarityPct: message.rarityPct,
-      rarityTier: message.rarityTier || "",
-      rarityTierSource: message.rarityTierSource || "",
-      trophyType: message.trophyType || "",
-      isTest: message.isTest === true,
-      testPreset: message.testPreset === true,
-      isRare: message.isRare === true,
-      usesRareProfile: message.usesRareProfile === true,
-      trophyModeEnabled: message.trophyModeEnabled === true,
-      ...normalizeTrophyModeThresholds(message),
-      isPlatinum: message.isPlatinum === true,
-      showRarityPercentage: message.showRarityPercentage === true,
-      preset: message.preset || preset,
-      position: message.position || position,
-      scale,
-      durationMs: message.durationMs || 0,
-      durationOverridden: !!message?.durationOverridden,
-    });
+      if (notificationWindow.isDestroyed() || !lifecycle.dispatched()) return;
+      notificationWindow.webContents.send("show-notification", {
+        __notificationLifecycle: { token: lifecycle.token, kind: isSanNotification ? "san" : "native" },
+        notificationType: message.notificationType || "achievement",
+        progressValues: message.notificationType === "progress" ? getProgressValues(message) : null,
+        name: message.name || "",
+        hidden: sanTruthy(message.hidden),
+        displayName: message.displayName,
+        description: message.description,
+        iconPath: iconPathToSend,
+        headerPath: message.headerPath || "",
+        gameIconPath: message.gameIconPath || "",
+        sanTheme: message.sanTheme || null,
+        appid: message.appid || null,
+        platform: message.platform || null,
+        configName: message.configName || "",
+        gameName: message.gameName || "",
+        config_path: message.config_path || "",
+        points: message.points,
+        rarityPct: message.rarityPct,
+        rarityTier: message.rarityTier || "",
+        rarityTierSource: message.rarityTierSource || "",
+        trophyType: message.trophyType || "",
+        isTest: message.isTest === true,
+        testPreset: message.testPreset === true,
+        isRare: message.isRare === true,
+        usesRareProfile: message.usesRareProfile === true,
+        trophyModeEnabled: message.trophyModeEnabled === true,
+        ...normalizeTrophyModeThresholds(message),
+        isPlatinum: message.isPlatinum === true,
+        showRarityPercentage: message.showRarityPercentage === true,
+        preset: message.preset || preset,
+        position: message.position || position,
+        scale,
+        durationMs: message.durationMs || 0,
+        durationOverridden: !!message?.durationOverridden,
+      });
+    } catch (error) { lifecycle.fail("preparation-failed", { error: error?.message || String(error) }); }
+  });
+
+  // Attach all handlers before navigation, including load rejection. Window
+  // style, z-order and showInactive retain each platform's existing policy.
+  notificationWindow.loadFile(presetHtml).catch(error => lifecycle.fail("load-failed", { error: error?.message || String(error) }));
+  notificationWindow.showInactive();
+  windowLogger.info("create-notification-window:load-file", {
+    presetHtml, bounds: { x, y, width: scaledWidth, height: scaledHeight },
+    notificationProfile: message.notificationProfile || "main", ...placement,
   });
 
   return notificationWindow;
@@ -18421,7 +19171,7 @@ ipcMain.handle(
       if (!fs.existsSync(imageDir)) fs.mkdirSync(imageDir, { recursive: true });
       const fullPath = path.join(imageDir, `${appid}${extension}`);
       const savedPath = await require("./utils/game-artwork-storage").importBuffer(fullPath, Buffer.from(buffer), { source: "renderer-import", url: meta.sourceUrl || "" });
-      broadcastToAll("update-image", { appid: String(appid), platform });
+      broadcastToAll("update-image", { appid: String(appid), platform, image: { path: savedPath } });
       return { success: true, path: savedPath };
     } catch (err) {
       notifyError(tUi("main.notify.image.saveFailed", { error: err.message }));
@@ -18453,6 +19203,7 @@ ipcMain.on("show-test-notification", (event, options) => {
     preset: options.preset || "default",
     position: options.position || "center-bottom",
     sound: options.sound || "mute",
+    ...(Object.prototype.hasOwnProperty.call(options, "sanSound") ? { sanSound: String(options.sanSound || "") } : {}),
     testPreset: options.testPreset === true,
     usePresetLayout: options.usePresetLayout === true,
     forceTestRare: previewRare,
@@ -18467,7 +19218,7 @@ ipcMain.on("show-test-notification", (event, options) => {
     rarityTier: previewRare ? String(options.rarityTier || "silver") : "",
     showRarityPercentage: previewRare && options.showRarityPercentage !== false,
     useSanPreset: options.useSanPreset === true,
-    sanPreset: options.sanPreset || "",
+    sanPreset: resolveTestNotificationSanPreset(options, prefs.sanPreset),
     scale: parseFloat(
       options.scale != null
         ? options.scale
@@ -18518,7 +19269,7 @@ ipcMain.on("show-test-rare-notification", (_event, options = {}) => {
           testPreset: true }, prefs)
       : null,
   });
-  const tierLabel = rarity.tier.charAt(0).toUpperCase() + rarity.tier.slice(1);
+  const tierLabel = tUi(`rarity${rarity.tier.charAt(0).toUpperCase() + rarity.tier.slice(1)}`, {}, rarity.tier.charAt(0).toUpperCase() + rarity.tier.slice(1));
 
   queueAchievementNotification({
     name: `TEST_RARE_NOTIFICATION_${rarity.tier.toUpperCase()}`,
@@ -18544,6 +19295,7 @@ ipcMain.on("show-test-rare-notification", (_event, options = {}) => {
       prefs.position ||
       "center-bottom",
     sound: options.sound || prefs.rareSound || prefs.sound || "mute",
+    ...(Object.prototype.hasOwnProperty.call(options, "sanSound") ? { sanSound: String(options.sanSound || "") } : {}),
     useSanPreset: options.useSanPreset === true,
     sanPreset: resolveTestNotificationSanPreset(options, prefs.rareSanPreset),
     scale: parseFloat(
@@ -18584,7 +19336,7 @@ ipcMain.on("show-test-emulator-notification", (_event, options = {}) => {
           ? "KytyPS5"
           : platform === "ps3recomp" ? "PS3 Recomp" : platform === "ps4recomp" ? "PS4 Recomp" : platform === "x360recomp" ? "Xbox 360 Recomp" : "Xenia";
   const tierLabel = trophyType
-    ? trophyType.charAt(0).toUpperCase() + trophyType.slice(1)
+    ? tUi(`rarity${trophyType.charAt(0).toUpperCase() + trophyType.slice(1)}`, {}, trophyType.charAt(0).toUpperCase() + trophyType.slice(1))
     : "";
   // Demonstration data only: emulator tests have no real game's rarity sidecar.
   const testRarityPct = normalizeNotificationRarityPercent(options.rarityPct) ??
@@ -18626,6 +19378,7 @@ ipcMain.on("show-test-emulator-notification", (_event, options = {}) => {
       prefs.position ||
       "center-bottom",
     sound: options.sound || prefs[`${platform}Sound`] || prefs.sound || "mute",
+    ...(Object.prototype.hasOwnProperty.call(options, "sanSound") ? { sanSound: String(options.sanSound || "") } : {}),
     useSanPreset: options.useSanPreset === true,
     sanPreset: resolveTestNotificationSanPreset(
       options,
@@ -18668,6 +19421,7 @@ ipcMain.on("show-test-platinum-notification", (_event, options = {}) => {
       prefs.position ||
       "center-bottom",
     sound: options.sound || prefs.platinumSound || prefs.sound || "mute",
+    ...(Object.prototype.hasOwnProperty.call(options, "sanSound") ? { sanSound: String(options.sanSound || "") } : {}),
     useSanPreset: options.useSanPreset === true,
     sanPreset: resolveTestNotificationSanPreset(
       options,
@@ -18719,11 +19473,43 @@ function handlePlatinumComplete({
   platform,
   savePath,
   configPath,
+  snapshot,
   isActive = false,
 }) {
   // Native/explicitly mapped Platinum is notified by its own unlock event.
   // Completion paths from any importer must not queue a second banner.
-  try { if (readConfigForAchievementCache(configName)?.native_platinum === true) return; } catch {}
+  let externalScope = false;
+  try {
+    const config = readConfigForAchievementCache(configName);
+    if (config?.native_platinum === true) return;
+    if (config?.platinum_achievement?.kind === "completion") {
+      externalScope = true;
+      const file = PlatinumEnrichment.schemaPath(config);
+      const schema = file ? JSON.parse(fs.readFileSync(file, "utf8")) : null;
+      const state = PlatinumEnrichment.externalCompletionState(config, schema, snapshot);
+      if (!state?.earned) return;
+    }
+  } catch { if (externalScope) return; }
+  // A Steam server refresh may reveal a historical completion. Persist its
+  // completed state without producing a Platinum/100% banner or capture.
+  if (normalizePlatform(platform) === "steam-official" ||
+      normalizePlatform(readConfigForAchievementCache(configName)?.platform) === "steam-official") {
+    try {
+      const config = readConfigForAchievementCache(configName);
+      const file = config && resolveAchievementsSchemaPath(config);
+      const schema = file ? JSON.parse(fs.readFileSync(file, "utf8")) : [];
+      const saved = snapshot || readCacheSilent(configName, "steam-official");
+      const completion = PlatinumEnrichment.externalCompletionState(config, schema, saved);
+      const requiredNames = completion?.required_achievement_ids || schema.map(entry => entry.name);
+      if (SteamOfficialNotifications.isHistoricalCompletion(saved, requiredNames)) {
+        markConfigPlatinumFlag(configName);
+        ipcLogger.info("steam-official:historical-completion-suppressed", { configName, appid });
+        return;
+      }
+    } catch (error) {
+      ipcLogger.warn("steam-official:completion-age-check-failed", { configName, error: error.message });
+    }
+  }
   const dedupKey =
     (configName ? sanitizeConfigName(configName) : "") ||
     (appid ? String(appid) : "") ||
@@ -18792,17 +19578,22 @@ function handlePlatinumComplete({
 }
 
 ipcMain.handle("load-presets", async () => {
+  const host = getPlatformCapabilities();
+  const linuxPresets = process.platform === "linux" ? Object.values(LinuxNotificationRouting.presets) : [];
+  const supported = values => [...new Set(values)].filter(value => require("./utils/platform-settings-policy").presetSupported(value, host));
   if (!fs.existsSync(userPresetsFolder)) {
     return {
-      defaultPresets: [
+      defaultPresets: supported([
+        ...linuxPresets,
         NATIVE_WINDOWS_PRESET_NAME,
         GAME_BAR_NOTIFICATIONS_PRESET_NAME,
-      ],
+      ]),
       userPresets: [],
-      scalable: [
+      scalable: supported([
+        ...linuxPresets,
         NATIVE_WINDOWS_PRESET_NAME,
         GAME_BAR_NOTIFICATIONS_PRESET_NAME,
-      ],
+      ]),
       nonScalable: [],
       isStructured: true,
     };
@@ -18840,7 +19631,7 @@ ipcMain.handle("load-presets", async () => {
       return out;
     };
 
-    const defaultPresets = listPresetDirs(defaultPresetRoots);
+    const defaultPresets = [...listPresetDirs(defaultPresetRoots), ...linuxPresets];
     const userPresets = listPresetDirs(userPresetRoots, {
       excludeProgress: true,
     });
@@ -18859,10 +19650,10 @@ ipcMain.handle("load-presets", async () => {
         defaultPresets.push(GAME_BAR_NOTIFICATIONS_PRESET_NAME);
       }
       return {
-        defaultPresets,
-        userPresets,
-        scalable: defaultPresets,
-        nonScalable: userPresets,
+        defaultPresets: supported(defaultPresets),
+        userPresets: supported(userPresets),
+        scalable: supported(defaultPresets),
+        nonScalable: supported(userPresets),
         isStructured: true,
       };
     }
@@ -18883,13 +19674,14 @@ ipcMain.handle("load-presets", async () => {
         dir !== PRESET_FOLDER_USERS_LEGACY,
     );
 
+    flatDirs.push(...linuxPresets);
     if (!flatDirs.some((preset) => isNativeWindowsNotificationPreset(preset))) {
       flatDirs.push(NATIVE_WINDOWS_PRESET_NAME);
     }
     if (!flatDirs.some((preset) => isGameBarNotificationPreset(preset))) {
       flatDirs.push(GAME_BAR_NOTIFICATIONS_PRESET_NAME);
     }
-    return flatDirs;
+    return supported(flatDirs);
   } catch (error) {
     notifyError(
       tUi("main.notify.presets.readFailed", { error: error.message }),
@@ -22123,6 +22915,43 @@ async function recordPlatinumSummarySync(
   return Boolean(updated);
 }
 
+async function reconcileExternalPlatinumSummary(configName, currentSummary) {
+  return queuePlatinumSummaryMutation(configName, async () => {
+    const file = resolveConfigJsonPath(configsDir, configName);
+    if (!file) return { changed: false, reason: "config-missing" };
+    const config = JSON.parse(await fs.promises.readFile(file, "utf8"));
+    if (config.native_platinum === true || config.platinum_achievement?.kind !== "completion") return null;
+    const schemaFile = PlatinumEnrichment.schemaPath(config);
+    if (!schemaFile) return null;
+    const schema = JSON.parse(await fs.promises.readFile(schemaFile, "utf8"));
+    const platform = normalizePlatform(integrationPlatform(config)) || "steam";
+    const cached = await loadDashboardAchievementSnapshot(configName, platform,
+      platform === "x360recomp" ? x360Recomp.profileOptions(config) : null);
+    if (!cached.cacheAvailable) return { changed: false, reason: "cache-missing" };
+    const state = PlatinumEnrichment.externalCompletionState(config, schema, cached.snapshot);
+    if (!state) return null;
+    const [configFingerprint, schemaFingerprint, cacheFingerprint] = await Promise.all([
+      getDashboardSummaryFingerprintPart(file), getDashboardSummaryFingerprintPart(schemaFile),
+      getDashboardSummaryFingerprintPart(cached.cachePath),
+    ]);
+    if (!configFingerprint ||
+        currentSummary.fingerprint?.schema && !fingerprintPartsEqual(currentSummary.fingerprint.schema, schemaFingerprint) ||
+        currentSummary.fingerprint?.cache && !fingerprintPartsEqual(currentSummary.fingerprint.cache, cacheFingerprint) ||
+        !deepEqual(config, JSON.parse(await fs.promises.readFile(file, "utf8")))) {
+      return { changed: false, reason: "external-platinum-superseded" };
+    }
+    // Completion counts remain global. Only the external Platinum indicator
+    // follows the ungrouped scope, without changing another account's flag.
+    const synced = await dashboardSummaryStore.updatePlatinumState(configName, {
+      platinum: state.earned, nativePlatinum: false,
+      basis: { unlocked: currentSummary.unlocked, total: currentSummary.total }, configFingerprint,
+      platinumCompletedTotal: state.earned ? currentSummary.total : 0,
+      expectedObservedAt: Number(currentSummary.observedAt) || 0,
+    });
+    if (synced) queueDashboardSummaryBroadcast({ [configName]: synced });
+    return { changed: false, reason: "external-platinum-ungrouped", platinum: state.earned, synced: !!synced };
+  });
+}
 async function reconcileConfigPlatinumFromSummary(
   configName,
   currentSummary,
@@ -22136,6 +22965,16 @@ async function reconcileConfigPlatinumFromSummary(
   if (total <= 0) {
     return { changed: false, reason: "summary-empty" };
   }
+  let externalPlatinum = false;
+  try {
+    const config = options.configHint || readConfigForAchievementCache(safeName);
+    if (config?.native_platinum !== true && config?.platinum_achievement?.kind === "completion") {
+      externalPlatinum = true;
+      const result = await reconcileExternalPlatinumSummary(safeName, currentSummary);
+      if (result) return result;
+      return { changed: false, reason: "external-platinum-unavailable" };
+    }
+  } catch { if (externalPlatinum) return { changed: false, reason: "external-platinum-unavailable" }; }
 
   const complete = isVerifiedSummaryComplete(currentSummary);
   const runtimeCompletionOwned = complete && options.allowCompleteMark !== true;
@@ -22216,6 +23055,11 @@ async function reconcileConfigPlatinumFromSummary(
           error: error?.message || String(error),
         };
       }
+    }
+
+    if (config.native_platinum !== true && config.platinum_achievement?.kind === "completion") {
+      queueDashboardSummaryReconcile(safeName, "external-platinum-scope-changed");
+      return { changed: false, reason: "external-platinum-scope-changed" };
     }
 
     const platform =
@@ -22303,6 +23147,10 @@ async function reconcileConfigPlatinumFromSummary(
       // concurrent runtime completion cannot be overwritten by an older
       // summary decision.
       config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+      if (config.native_platinum !== true && config.platinum_achievement?.kind === "completion") {
+        queueDashboardSummaryReconcile(safeName, "external-platinum-scope-changed");
+        return { changed: false, reason: "external-platinum-scope-changed" };
+      }
       if (target === false && config?.native_platinum === true) {
         const synced = await recordPlatinumSummarySync(
           safeName,
@@ -22702,7 +23550,8 @@ function resolveAchievementPresetSelection({ normalPreset = "default", emulatorP
     ? achievement.sanPreset || "" : preferenceSanPreset).trim();
   const useSanPreset = !!((testPreset === true ? achievement.useSanPreset === true :
     achievement.useSanPreset === true || prefs.useSanPreset === true) && sanPreset);
-  return { preset, sanPreset, useSanPreset };
+  const supportedPreset = require("./utils/platform-settings-policy").presetSupported(preset, getPlatformCapabilities()) ? preset : "default";
+  return { preset: supportedPreset, sanPreset, useSanPreset };
 }
 
 function getNotificationSanRareThreshold(achievement = {}, prefs = cachedPreferences || {}) {
@@ -22840,7 +23689,7 @@ function queueAchievementNotification(achievement) {
       : usesRareProfile
         ? prefs.rarePosition || normalPosition
         : emulatorPosition;
-  const requestedSound = achievement.testPreset
+  let requestedSound = achievement.testPreset
     ? normalSound
     : isPlatinum
       ? prefs.platinumSound || normalSound
@@ -22853,12 +23702,18 @@ function queueAchievementNotification(achievement) {
     isNativeWindowsNotificationPreset(resolvedPreset);
   const usesGameBarPreset = isGameBarNotificationPreset(resolvedPreset);
   const notificationProfile = isPlatinum ? "platinum" : usesRareProfile ? "rare" : emulatorPreferencePrefix || "main";
+  const sanSound = isTest && Object.prototype.hasOwnProperty.call(achievement, "sanSound")
+    ? achievement.sanSound : prefs[SanSounds.soundKey(notificationProfile)];
+  if (SanSounds.select(sanSound, sanPresetCandidate)) {
+    const available = findSanPresetById(sanPresetCandidate)?.sounds || [];
+    requestedSound = SanSounds.select(sanSound, sanPresetCandidate, available) || requestedSound;
+  }
   const timing = getNotificationTimingPreferences(notificationProfile, prefs, {
     preset: resolvedPreset, sanPreset: sanPresetCandidate, useSanPreset: !!useSanPreset,
   });
   achievement.scale = isTest && achievement.scale != null ? achievement.scale : timing.scale;
   const resolvedSkipScreenshot =
-    achievement.skipScreenshot === true
+    achievement.skipScreenshot === true || !getPlatformCapabilities().screenshot
       ? true
       : prefs.disableAchievementScreenshot === true;
 
@@ -22936,6 +23791,9 @@ function queueAchievementNotification(achievement) {
 
   notificationLogger.info("queue-achievement", {
     displayName: notificationData.displayName,
+    platform: notificationData.platform,
+    notificationProfile: notificationData.notificationProfile,
+    notificationDuration: notificationData.notificationDuration,
     name: notificationData.name || null,
     rarityPct: notificationData.rarityPct,
     rarityTier: notificationData.rarityTier || null,
@@ -22952,7 +23810,7 @@ function queueAchievementNotification(achievement) {
     test: notificationData.isTest || false,
   });
   if (
-    !notificationData.isTest &&
+    process.platform !== "linux" && process.platform !== "darwin" && !notificationData.isTest &&
     prefs.disableAchievementRecords === false
   ) {
     void captureAchievementUnlockRecord(notificationData);
@@ -23144,7 +24002,7 @@ function sanThemeUsesGameArt(sanTheme = null) {
 
 async function captureAchievementUnlockScreenshot(notificationData = {}, options = {}) {
   try {
-    if (process.platform !== "win32" && !screenshot) {
+    if (process.platform === "darwin" && !screenshot) {
       console.warn(
         tUi(
           "main.log.screenshotDesktopMissing",
@@ -23558,6 +24416,13 @@ function registerAnimatedNotificationNavigation(
       return;
     }
     try {
+      if (process.platform === "win32") {
+        // Pin Electron's layered mode before enabling pointer input. Otherwise
+        // setIgnoreMouseEvents(false) removes WS_EX_LAYERED from this visible
+        // notification, unlike passive progress/overlay windows. Retain its
+        // existing opacity and non-activating focus policy.
+        notificationWindow.setOpacity(notificationWindow.getOpacity());
+      }
       notificationWindow.webContents.send("notification-navigation:enable");
       notificationWindow.setIgnoreMouseEvents(false);
       notificationLogger.info("notification-navigation:animated-enabled", {
@@ -23930,14 +24795,19 @@ function showNativeWindowsAchievementNotification(
   }
 }
 
-function playAchievementNotificationSound(achievement = {}) {
+function playAchievementNotificationSound(achievement = {}, notificationData = achievement) {
   if (
     mainWindow &&
     !mainWindow.isDestroyed() &&
     achievement.sound &&
     achievement.sound !== "mute"
   ) {
-    mainWindow.webContents.send("play-sound", achievement.sound);
+    const profile = notificationData.notificationProfile || "main";
+    mainWindow.webContents.send("play-sound", {
+      sound: achievement.sound,
+      volume: NotificationSoundVolume.read(profile, cachedPreferences),
+      profile,
+    });
   }
 }
 
@@ -23948,15 +24818,38 @@ function showCustomAchievementNotification({
   shouldScreenshot,
   playSound = true,
   onFinished,
+  __skipDecky = false,
 }) {
+  if (!__skipDecky && tryLinuxDeckyNotification(notificationData, {
+    kind: notificationData.isPlatinum ? "platinum" : "achievement", durationMs: duration, onFinished,
+    onRendered: ({at}) => {
+      recordLinuxNotification(notificationData,at);
+      if (playSound) playAchievementNotificationSound(achievement, notificationData);
+      if (shouldScreenshot) {
+        if(achievementRecorderController?.ready||linuxScreenshotController?.ready||getPlatformCapabilities().session!=="wayland")setTimeout(() => { void captureAchievementUnlockScreenshot(notificationData, {monitor:getNotificationCaptureTarget()}); }, 100);
+        else notificationLogger.warn("decky:screenshot-skipped",{reason:"screen-capture-setup-required"});
+      }
+    },
+    onUnconfirmed: ({at}) => { recordLinuxNotification(notificationData,at); },
+    fallback: () => showCustomAchievementNotification({achievement,notificationData,duration,shouldScreenshot,playSound,onFinished,__skipDecky:true}),
+  })) return null;
+  if (process.platform === "linux" && (getPlatformCapabilities().nativeNotificationFallback || LinuxNotificationRouting.selected(notificationData, cachedPreferences, "achievement", getPlatformCapabilities().gameMode) === "system")) {
+    if (shouldScreenshot) notificationLogger.info("notification:screenshot-skipped", { reason: "system-notification-capture-timing-unavailable", configName: notificationData.configName || null });
+    return showLinuxSystemNotification(notificationData, notificationData.isPlatinum ? "platinum" : "achievement", onFinished,
+      { durationMs: duration, playSound: playSound ? () => playAchievementNotificationSound(achievement, notificationData) : undefined });
+  }
   let notificationWindow = null;
   const captureTarget = getNotificationCaptureTarget();
   const targetDisplay = getNotificationDisplay();
+  const recordLinux = process.platform === "linux" && cachedPreferences?.linuxRecordingEnabled === true && !notificationData.isTest;
+  const recordMac = process.platform === "darwin" && cachedPreferences?.macRecordingEnabled === true && !notificationData.isTest;
   try {
     notificationWindow = createNotificationWindow({
       ...notificationData, screenshotRequested: shouldScreenshot === true,
-      recordRequested: shouldRecordExternalReplay(notificationData), __notificationMonitorDisplay: targetDisplay,
+      recordRequested: recordMac || recordLinux || shouldRecordExternalReplay(notificationData), __notificationMonitorDisplay: targetDisplay,
     });
+    if (recordLinux) linuxNotificationRecording.arm(notificationWindow.webContents.id, notificationData);
+    if (recordMac) macNotificationRecording.arm(notificationWindow.webContents.id, notificationData);
     registerAnimatedNotificationNavigation(
       notificationWindow,
       notificationData,
@@ -23973,9 +24866,8 @@ function showCustomAchievementNotification({
 
   const notificationWebContentsId = notificationWindow.webContents.id;
   if (shouldRecordExternalReplay(notificationData)) pendingExternalReplayNotifications.set(notificationWebContentsId, notificationData);
-  if (playSound) {
-    playAchievementNotificationSound(achievement);
-  }
+  const lifecycle = NotificationLifecycle.get(notificationWindow);
+  if (playSound) lifecycle.onStarted(() => playAchievementNotificationSound(achievement, notificationData));
 
   if (shouldScreenshot) {
     const armScreenshot = () =>
@@ -24000,36 +24892,30 @@ function showCustomAchievementNotification({
         }),
         notificationData.durationMs,
       );
-    if (notificationWindow.webContents.isLoading()) {
-      notificationWindow.webContents.once("did-finish-load", armScreenshot);
-    } else {
-      armScreenshot();
-    }
+    lifecycle.onStarted(armScreenshot);
   }
 
-  let closeTimer = null;
+  const notificationWindowCreatedAt = Date.now();
   notificationWindow.on("closed", () => {
-    if (closeTimer) {
-      clearTimeout(closeTimer);
-      closeTimer = null;
-    }
     clearPendingNotificationScreenshot(notificationWebContentsId, "notification-closed");
+    if (process.platform === "linux") linuxNotificationRecording.closed(notificationWebContentsId);
+    if (process.platform === "darwin") macNotificationRecording.closed(notificationWebContentsId);
     if (pendingExternalReplayNotifications.delete(notificationWebContentsId)) {
       recordLogger.warn("external-replay:notification-not-visible", { config: notificationData.config_path, displayName: notificationData.displayName });
     }
     windowLogger.info("create-notification-window:closed", {
       preset: notificationData.preset || "default",
       position: notificationData.position || "center-bottom",
+      platform: notificationData.platform || null,
+      notificationProfile: notificationData.notificationProfile || "main",
+      name: notificationData.name || null,
+      configName: notificationData.configName || null,
+      durationMs: duration,
+      windowLifetimeMs: Date.now() - notificationWindowCreatedAt,
     });
     onFinished();
   });
 
-  closeTimer = setTimeout(() => {
-    closeTimer = null;
-    if (!notificationWindow.isDestroyed()) {
-      notificationWindow.close();
-    }
-  }, duration);
   return notificationWindow;
 }
 
@@ -24120,7 +25006,8 @@ function processNextNotification() {
     isTest: !!achievement.isTest,
   };
 
-  const preset = achievement.preset || "default";
+  if (process.platform === "linux") Object.assign(notificationData, LinuxNotificationRouting.prepare(notificationData, cachedPreferences));
+  const preset = notificationData.preset || "default";
   const normalizedPreset = String(preset || "")
     .trim()
     .toLowerCase();
@@ -24235,6 +25122,19 @@ function processNextNotification() {
         : getPresetAnimationDuration(presetFolder));
   notificationData.durationMs = duration;
   notificationData.durationOverridden = overrideDurationMs > 0;
+  notificationLogger.info("notification:timing", {
+    platform: notificationData.platform || null,
+    notificationProfile: notificationData.notificationProfile,
+    name: notificationData.name || null,
+    configName: notificationData.configName || null,
+    preset, sanPreset: notificationData.sanPreset || null,
+    configuredSeconds: notificationData.notificationDuration ?? null,
+    durationMs: duration,
+    source: isNativeWindowsPreset || isGameBarPreset ? "provider"
+      : notificationData.usePresetLayout ? "preset-layout"
+      : overrideDurationMs ? "profile" : notificationData.sanTheme ? "san-preset" : "preset",
+    test: notificationData.isTest,
+  });
   if (notificationData.sanTheme?.customisation) {
     notificationData.sanTheme.customisation.displaytime = Math.max(
       1,
@@ -24243,9 +25143,15 @@ function processNextNotification() {
   }
   const disableByPrefs = !!cachedPreferences.disableAchievementScreenshot;
   const shouldScreenshot =
+    getPlatformCapabilities().screenshot &&
     !notificationData.isTest &&
     !notificationData.skipScreenshot &&
     !disableByPrefs;
+
+  if (process.platform === "linux" && getPlatformCapabilities().nativeNotificationFallback) {
+    showCustomAchievementNotification({ achievement, notificationData, duration, shouldScreenshot, onFinished: finishCurrentNotification });
+    return;
+  }
 
   if (isGameBarPreset) {
     const publishGameBarNotification = gameBarWidgetBridge?.publishNotification;
@@ -24286,7 +25192,7 @@ function processNextNotification() {
         });
         if (status === "success") {
           recordExternalReplayVisible(notificationData, "gamebar-acknowledged");
-          playAchievementNotificationSound(achievement);
+          playAchievementNotificationSound(achievement, notificationData);
           if (shouldScreenshot) {
             notificationLogger.info("notification:screenshot-trigger", {
               reason: "gamebar",
@@ -24428,7 +25334,7 @@ function processNextNotification() {
       return;
     }
     nativeActionsStarted = true;
-    playAchievementNotificationSound(achievement);
+    playAchievementNotificationSound(achievement, notificationData);
     if (shouldScreenshot) {
       notificationLogger.info("notification:screenshot-trigger", {
         reason: "native-windows",
@@ -24495,7 +25401,7 @@ function queuePlatinumAfterCurrent(notificationData) {
 
 function normalizeProgressNotificationMethod(value) {
   const method = String(value || "animated").trim().toLowerCase();
-  return ["animated", "gamebar", "native"].includes(method) ? method : "animated";
+  return require("./utils/platform-settings-policy").progressMethod(["animated", "gamebar", "native", ...(process.platform === "linux" ? ["auto", "decky", "system"] : [])].includes(method) ? method : "animated", getPlatformCapabilities());
 }
 
 function showNativeWindowsProgressNotification(data, callbacks) {
@@ -24558,6 +25464,12 @@ function queueProgressNotification(data) {
     scale,
     notificationMethod,
   });
+  if (process.platform === "linux") {
+    const key = value => `${value.configName || value.config_name || value.config_path || ""}\u0000${value.name || value.displayName || ""}`;
+    const index = progressNotificationQueue.findIndex(value => key(value) === key(data));
+    if (index >= 0) { progressNotificationQueue[index] = data; return; }
+    if (progressNotificationQueue.length >= 64) progressNotificationQueue.shift();
+  }
   progressNotificationQueue.push(data);
   processNextProgressNotification();
 }
@@ -24575,6 +25487,14 @@ function processNextProgressNotification() {
     isProgressShowing = false;
     processNextProgressNotification();
   };
+
+  if (tryLinuxDeckyNotification(data, {kind:"progress",durationMs:Number(data.notificationDuration)*1000,onFinished:finishProgressNotification,
+    fallback:()=>{showLinuxSystemNotification(data,"progress",finishProgressNotification,{durationMs:Number(data.notificationDuration)*1000});}})) return;
+
+  if (process.platform === "linux" && (getPlatformCapabilities().nativeNotificationFallback || LinuxNotificationRouting.selected(data, cachedPreferences, "progress", getPlatformCapabilities().gameMode) === "system")) {
+    showLinuxSystemNotification(data, "progress", finishProgressNotification, { durationMs: Number(data.notificationDuration) * 1000 });
+    return;
+  }
 
   const showAnimatedProgress = (payload = data, onFinished = finishProgressNotification) => {
     try {
@@ -24740,9 +25660,16 @@ function resolveKytyAchievementCacheProfile(configName, options = null) {
   };
 }
 
+function achievementCachePlatform(configName, platform) {
+  const normalized = normalizePlatform(platform) || "steam";
+  if (!["pcports", "xlivelessness"].includes(normalized)) return normalized;
+  const config = readConfigForAchievementCache(configName);
+  return groupPlatform(config?.platform) === normalized ? integrationPlatform(config) : normalized;
+}
+
 function makeCacheKey(configName, platform = "steam", options = null) {
   const safeName = sanitizeConfigName(configName || "") || "unknown";
-  const safePlatform = normalizePlatform(platform) || "steam";
+  const safePlatform = achievementCachePlatform(configName, platform);
   const parts = [safeName, safePlatform];
   if (safePlatform === "ps4recomp") {
     return [...parts, "profile_" + ps4Recomp.cacheScope(readConfigForAchievementCache(configName), options || {})].join("_");
@@ -24812,12 +25739,12 @@ const ps4RecompCacheWriter = require("./utils/achievement-cache-writer")
   .createAchievementCacheWriter();
 
 function listScopedAchievementCachePaths(configName, platform = "steam") {
-  const normalizedPlatform = normalizePlatform(platform) || "steam";
+  const normalizedPlatform = achievementCachePlatform(configName, platform);
   if (
     normalizedPlatform !== "steam-official" &&
     normalizedPlatform !== "epic-official" &&
     normalizedPlatform !== "shadps4" &&
-    normalizedPlatform !== "xlivelessness" &&
+    normalizedPlatform !== "xlivelessness" && normalizedPlatform !== "xlive-steamworks" &&
     normalizedPlatform !== "ps3recomp" && normalizedPlatform !== "ps4recomp" && normalizedPlatform !== "pcports" && normalizedPlatform !== "x360recomp" && normalizedPlatform !== "kytyps5"
   ) {
     const exactPath = getCachePath(configName, normalizedPlatform);
@@ -25061,16 +25988,16 @@ function resolveBootSeedCandidatePaths(config) {
     return target;
   };
   const result = [];
-  const normalizedPlatform = normalizePlatform(config?.platform) || "steam";
+  const normalizedPlatform = normalizePlatform(integrationPlatform(config)) || "steam";
   if (isFf7AchievementDatConfig(config)) {
     const stateFile = getFf7AchievementStateFile(config);
     return addExisting(result, [stateFile]);
   }
-  if (normalizedPlatform === "xlivelessness" || isXLiveLessNessConfig(config)) {
-    const configured = String(config?.xlln_active_state_file || "").trim();
+  if (localGfwl.isLocalGfwlConfig(config)) {
+    const configured = String(config?.[localGfwl.sourceFor(config).activeFields.file] || "").trim();
     return addExisting(result, [
       configured,
-      ...listAllXLiveLessNessStateFiles(config).map((entry) => entry?.filePath),
+      ...localGfwl.listAllStateFiles(config).map((entry) => entry?.filePath),
     ]);
   }
   const savePathRaw = config?.save_path;
@@ -25302,13 +26229,13 @@ function normalizeCacheSeedPath(input) {
 
 function buildCacheSeedKey(config) {
   if (!config || typeof config !== "object") return "";
-  if (normalizePlatform(config.platform) === "ps4recomp") return `ps4recomp:${config.appid}:${config.ps4_recomp_install_root}:${ps4Recomp.cacheScope(config)}`;
-  if (normalizePlatform(config.platform) === "ps3recomp") return `ps3recomp:${config.appid}:${ps3Recomp.cacheScope(config)}`;
-  if (normalizePlatform(config.platform) === "pcports") return "pcports:" + pcPorts.progressPath(config);
-  if (normalizePlatform(config.platform) === "x360recomp") {
+  if (normalizePlatform(integrationPlatform(config)) === "ps4recomp") return `ps4recomp:${config.appid}:${config.ps4_recomp_install_root}:${ps4Recomp.cacheScope(config)}`;
+  if (normalizePlatform(integrationPlatform(config)) === "ps3recomp") return `ps3recomp:${config.appid}:${ps3Recomp.cacheScope(config)}`;
+  if (normalizePlatform(integrationPlatform(config)) === "pcports") return "pcports:" + pcPorts.progressPath(config);
+  if (normalizePlatform(integrationPlatform(config)) === "x360recomp") {
     return `x360recomp:${x360Recomp.cacheScope(config)}:${x360Recomp.progressPath(config)}`;
   }
-  if (normalizePlatform(config.platform) === "kytyps5") {
+  if (normalizePlatform(integrationPlatform(config)) === "kytyps5") {
     return `kytyps5:${kytyTrophy.resolveProgressPaths(config).map(normalizeCacheSeedPath).join("|")}`;
   }
   const cfgPath = normalizeCacheSeedPath(config.config_path);
@@ -25414,7 +26341,7 @@ async function loadPreviousAchievements(
   platform = "steam",
   options = null,
 ) {
-  const normalizedPlatform = normalizePlatform(platform) || "steam";
+  const normalizedPlatform = achievementCachePlatform(configName, platform);
   const resolvedOptions = normalizeAchievementCacheOptions(options);
   const scopedAccountId = resolveScopedAchievementCacheAccountId(
     configName,
@@ -25471,7 +26398,7 @@ async function loadPreviousAchievements(
     ) &&
     !(normalizedPlatform === "shadps4" && scopedShadPs4UserId) &&
     normalizedPlatform !== "ps3recomp" && normalizedPlatform !== "ps4recomp" && normalizedPlatform !== "pcports" && normalizedPlatform !== "x360recomp" && normalizedPlatform !== "kytyps5" &&
-    !(normalizedPlatform === "xlivelessness" && scopedXLiveLessNessProfile)
+    !(["xlivelessness", "xlive-steamworks"].includes(normalizedPlatform) && scopedXLiveLessNessProfile)
   ) {
     const legacyPath = path.join(
       cacheDir,
@@ -25539,7 +26466,7 @@ function savePreviousAchievements(
   platform = "steam",
   options = null,
 ) {
-  const normalizedPlatform = normalizePlatform(platform) || "steam";
+  const normalizedPlatform = achievementCachePlatform(configName, platform);
   const resolvedOptions = normalizeAchievementCacheOptions(options);
   const scopedAccountId = resolveScopedAchievementCacheAccountId(
     configName,
@@ -25662,7 +26589,7 @@ function savePreviousAchievements(
               ) || null
             : null,
         xLiveLessNessProfile:
-          normalizedPlatform === "xlivelessness"
+          (normalizedPlatform === "xlivelessness" || normalizedPlatform === "xlive-steamworks")
             ? resolveXLiveLessNessAchievementCacheProfile(
                 configName,
                 normalizedPlatform,
@@ -26108,6 +27035,20 @@ async function monitorAchievementsFile(filePath) {
     fullConfig = [];
     crcMap = {};
   }
+  const rejectedLocalSources = new Map();
+  const acceptsLocalSource = (sourcePath, stage) => {
+    const result = inspectLocalAchievementSource(configMeta, sourcePath);
+    if (result.allowed) return true;
+    const key = JSON.stringify([sourcePath, stage]);
+    const now = Date.now();
+    if (!rejectedLocalSources.has(key) || now - rejectedLocalSources.get(key) >= 30000) {
+      if (rejectedLocalSources.size >= 128) rejectedLocalSources.delete(rejectedLocalSources.keys().next().value);
+      rejectedLocalSources.set(key, now);
+      ipcLogger.info("progress-source:ignored", { config: configName, appid: configMeta?.appid,
+        platform: configMeta?.platform, stage, filePath: sourcePath, savePath: result.savePath, reason: result.reason });
+    }
+    return false;
+  };
   const processSnapshot = (
     isRetry = false,
     sourceFilePath = filePath,
@@ -26115,6 +27056,7 @@ async function monitorAchievementsFile(filePath) {
   ) => {
     if (monitorToken !== achievementMonitorToken) return;
     const activeFilePath = sourceFilePath || filePath;
+    if (!acceptsLocalSource(activeFilePath, "selected-progress")) return;
     const activePs4ProgressPath = isPs4
       ? (isPs4ProgressXmlPath(activeFilePath) ? activeFilePath : "") ||
         selectedPs4ProgressPath
@@ -26304,6 +27246,20 @@ async function monitorAchievementsFile(filePath) {
       return;
     }
 
+    const historicalSteamUnlocks = new Set(isSteamOfficial
+      ? Object.keys(currentAchievements).filter(key =>
+        currentAchievements[key]?.earned &&
+        SteamOfficialNotifications.isHistoricalUnlock(currentAchievements[key]))
+      : []);
+    const historicalSteamChanged = [...historicalSteamUnlocks].some(key => !previousAchievements[key]?.earned) ||
+      (historicalSteamUnlocks.size > 0 && allowInitialNotify && isFirstLoad);
+    if (historicalSteamChanged) {
+      ipcLogger.info("steam-official:historical-unlocks-suppressed", {
+        configName, appid: configMeta?.appid, filePath: activeFilePath,
+        achievements: [...historicalSteamUnlocks], maxAgeHours: 24,
+      });
+    }
+
     // A selected Kyty config starts from its current progress, without replaying old unlocks.
     if (isKyty && isFirstLoad) {
       previousAchievements = currentAchievements;
@@ -26346,6 +27302,11 @@ async function monitorAchievementsFile(filePath) {
       if (earnedKeys.length > 0) {
         earnedKeys.forEach((key) => {
           const current = currentAchievements[key];
+          if (historicalSteamUnlocks.has(key)) {
+            previousAchievements[key] = { ...current };
+            initialTouched = true;
+            return;
+          }
           const isBin = path.basename(activeFilePath).endsWith(".bin");
           const achievementConfig = fullConfig.find((a) => a.name === key);
 
@@ -26463,6 +27424,7 @@ async function monitorAchievementsFile(filePath) {
 
       if (newlyEarned) {
         touchedInLoop = true;
+        if (historicalSteamUnlocks.has(key)) return;
         const isBin = path.basename(activeFilePath).endsWith(".bin");
         const achievementConfig = fullConfig.find((a) => a.name === key);
 
@@ -26589,6 +27551,11 @@ async function monitorAchievementsFile(filePath) {
     if (!isPs4) {
       isFirstLoad = false;
     }
+    if (historicalSteamChanged) {
+      mainWindow.webContents.send("refresh-achievements-table", { configName, skipPlatinumCheck: true });
+      if (overlayWindow && !overlayWindow.isDestroyed()) overlayWindow.webContents.send("load-overlay-data", selectedConfig);
+      requestDashboardRefresh({ mode: "targeted", reason: "steam-official-history", configNames: [configName] });
+    }
   };
   achievementsWatcher = () => processSnapshot(false);
   const refreshAchievementsUi = () => {
@@ -26711,6 +27678,7 @@ async function monitorAchievementsFile(filePath) {
 
   const checkFileLoop = () => {
     if (monitorToken !== achievementMonitorToken) return;
+    if (!acceptsLocalSource(filePath, "selected-monitor")) return;
     if (isPs4) {
       const root = resolveShadPs4RootForConfig(configMeta);
       const npcommid = String(configMeta?.shadps4_npcommid || "").trim();
@@ -27220,7 +28188,7 @@ async function applyActiveConfigUpdate(
   }
 
   const normalizedPlatform =
-    normalizePlatform(config?.platform) || normalizePlatform(platform) || null;
+    normalizePlatform(integrationPlatform(config)) || normalizePlatform(platform) || null;
   const appIdString = config?.appid != null ? String(config.appid).trim() : "";
   const isBlacklisted =
     appIdString && isAppIdBlacklisted(appIdString, config?.platform);
@@ -27426,7 +28394,8 @@ async function applyActiveConfigUpdate(
         uiLanguage: selectedUiLanguage,
       });
     }
-    startXboxPcActivePoll(safeName, "update-config");
+    if (fh2Achievements.isConfig(config)) stopXboxPcActivePoll("local-fh2-provider");
+    else startXboxPcActivePoll(safeName, "update-config");
     return;
   }
   if (normalizedPlatform === "retroachievements") {
@@ -27676,7 +28645,7 @@ async function applyActiveConfigUpdate(
     return;
   }
 
-  if (normalizedPlatform === "xlivelessness" || isXLiveLessNessConfig(config)) {
+  if (localGfwl.isLocalGfwlConfig(config)) {
     const appid = String(config.appid || "");
     currentAppId = appid || null;
     achievementsFilePath = null;
@@ -27858,7 +28827,7 @@ async function applyActiveConfigUpdate(
     const resolved = resolveEaOfficialVerboseLogForConfig(config);
     const parsed =
       resolved?.logFilePath && fs.existsSync(resolved.logFilePath)
-        ? readEaDesktopVerboseLog(resolved.logFilePath)
+        ? readEaDesktopVerboseLog(resolved.logFilePath, resolved)
         : null;
     const entry =
       appid && resolved?.logFilePath
@@ -28299,9 +29268,9 @@ ipcMain.handle("get-config-by-name", async (_event, name) => {
       }
     }
 
-    if (!foundSchemaPath && hasAppId && !["ps3recomp", "ps4recomp", "x360recomp", "pcports"].includes(normalizePlatform(data.platform))) {
+    if (!foundSchemaPath && hasAppId && !["ps3recomp", "ps4recomp", "x360recomp", "pcports"].includes(normalizePlatform(integrationPlatform(data)))) {
       const schemaBase = path.join(configsDir, "schema");
-      const platformDir = resolveSchemaDirForPlatform(appid, data?.platform);
+      const platformDir = resolveSchemaDirForPlatform(appid, integrationPlatform(data));
       const platformJson = path.join(platformDir, "achievements.json");
       const legacyDir = path.join(schemaBase, appid);
       const legacyJson = path.join(legacyDir, "achievements.json");
@@ -28457,6 +29426,7 @@ ipcMain.handle("config:set-custom-cover-path", async (_event, payload = {}) => {
       platform: normalizePlatform(config?.platform) || null,
       configName: safeName,
       custom: !!nextCoverPath,
+      image: { path: nextCoverPath ? config.custom_cover_path || "" : resolveLocalGameImagePath(config.appid, config.platform) || "" },
     });
     ipcLogger.info("config:set-custom-cover-path", {
       configName: safeName,
@@ -28731,14 +29701,14 @@ ipcMain.handle("renameAndSaveConfig", async (event, oldName, newConfig) => {
     if (oldCachePath !== newCachePath && fs.existsSync(oldCachePath)) {
       fs.renameSync(oldCachePath, newCachePath);
     }
-    const prevCachePlatform = normalizePlatform(prevPlatform);
-    const nextCachePlatform = normalizePlatform(nextPlatform);
+    const prevCachePlatform = normalizePlatform(integrationPlatform(prevConfig));
+    const nextCachePlatform = normalizePlatform(integrationPlatform(payload));
     if (
       prevCachePlatform === nextCachePlatform &&
       (nextCachePlatform === "steam-official" ||
         nextCachePlatform === "epic-official" ||
         nextCachePlatform === "shadps4" ||
-        nextCachePlatform === "xlivelessness" ||
+        nextCachePlatform === "xlivelessness" || nextCachePlatform === "xlive-steamworks" ||
         nextCachePlatform === "kytyps5" || nextCachePlatform === "x360recomp")
     ) {
       const oldPrefix = `${sanitizeConfigName(safeOld || "")}_${nextCachePlatform}`;
@@ -28909,6 +29879,8 @@ ipcMain.on("close-notification-window", (event) => {
 });
 
 let overlayWindow = null;
+let overlayWindowLayout = null;
+let overlayScalePreview = null;
 let overlayInteractive = false;
 let overlayAchievementActionEpoch = 0;
 let overlayPresented = false;
@@ -28953,7 +29925,7 @@ const OVERLAY_SHORTCUT_PRIORITY_POSITION = 30;
 const OVERLAY_SHORTCUT_REPEAT_COOLDOWN_MS = 200;
 
 function isForceGlobalOverlayShortcutsEnabled(preferences = cachedPreferences) {
-  return preferences?.forceGlobalOverlayShortcuts === true;
+  return process.platform !== "win32" || preferences?.forceGlobalOverlayShortcuts === true;
 }
 
 const OVERLAY_SNAP5_PRESETS = [
@@ -29322,7 +30294,7 @@ function dedupeOverlayShortcutAccelerators(
     });
     const signature = binding
       ? getOverlayShortcutBindingSignature(binding)
-      : `${matchMode}:${normalized}`;
+      : `${matchMode}:${process.platform === "win32" ? normalized : (buildElectronAcceleratorCandidates(normalized, { allowSingle })[0] || normalized)}`;
     const dedupeKey = `${source}:${signature}`;
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
@@ -29604,7 +30576,7 @@ function buildElectronAcceleratorCandidates(
 
   const parts = normalized
     .split("+")
-    .map((part) => part.trim())
+    .map((part) => /^num(?:pad)?[0-9]$/i.test(part) ? `num${part.at(-1)}` : part.trim())
     .filter(Boolean);
   if (!parts.length) return [];
 
@@ -29631,6 +30603,14 @@ function buildElectronAcceleratorCandidates(
     }
   };
 
+  // Keep an explicitly recorded AltGr for the Electron backend. On X11 it
+  // need not be the same modifier as Ctrl+Alt; the Windows hook still uses
+  // the existing normalized Ctrl+Alt representation.
+  if (/(^|\+)(?:altgr|altgraph)(?=\+|$)/i.test(shortcut)) {
+    const altGrParts = parts.filter(token => token !== "Control" && token !== "Alt");
+    altGrParts.splice(altGrParts.length - 1, 0, "AltGr");
+    push(altGrParts.map(translateElectronToken).join("+"));
+  }
   push(parts.join("+"));
   push(join((token) => translateElectronToken(token)));
   push(join((token) => (token === "\\" ? "Backslash" : token)));
@@ -29652,7 +30632,7 @@ function buildElectronAcceleratorCandidates(
 function tryRegisterGlobalShortcutCandidates(candidates, onFire) {
   let lastErr = null;
   for (const candidate of candidates) {
-    if (!candidate || typeof candidate !== "string") continue;
+    if (!candidate || typeof candidate !== "string" || /[^\x20-\x7e]/.test(candidate)) continue;
     try {
       const registered = globalShortcut.register(candidate, onFire);
       if (registered) {
@@ -29978,7 +30958,7 @@ function isOverlayDragEligible(point) {
   }
   let bounds;
   try {
-    bounds = overlayWindow.getBounds();
+    bounds = overlayWindowLayout?.getPanelBounds() || overlayWindow.getBounds();
   } catch {
     return false;
   }
@@ -30135,36 +31115,41 @@ function schedulePostBootUiInitialization() {
 }
 
 function createOverlayWindow(selectedConfig, initialPresented = true) {
+  if (process.platform === "linux" && !getPlatformCapabilities().overlay) {
+    overlayLogger.warn("platform:overlay:unavailable", { ...require("./utils/linux-session").getLinuxSession() });
+    notifyError(tUi("platform.overlayUnavailable", {}, "Overlay requires X11/XWayland. Restart Achievements with --ozone-platform=x11 when XWayland is available."));
+    return false;
+  }
   overlayLogger.debug("create-overlay:start", {
     selectedConfig: selectedConfig || null,
     initialPresented: !!initialPresented,
   });
-  const { width, height } =
-    require("electron").screen.getPrimaryDisplay().workAreaSize;
+  const initialBounds = OverlayLayout.initialBounds(cachedPreferences, screen.getPrimaryDisplay().workArea);
+  if (process.platform === "linux") overlayLogger.info("overlay:lifecycle", { stage: "browserwindow-create" });
   try {
     overlayWindow = new BrowserWindow({
-      width: 450,
-      height: 950,
-      // Create hidden; keep it non-focusable and only present it after the
-      // renderer confirms it is ready to render visible content.
+      ...initialBounds,
+      // Create hidden and only present after the renderer's ready handshake.
+      // Linux uses a managed native window with passive focus disabled below.
       show: false,
-      x: width - 470,
-      y: 20,
       frame: false,
       transparent: true,
       alwaysOnTop: true,
       skipTaskbar: true,
       resizable: false,
       movable: true,
-      focusable: false,
+      ...(process.platform === "linux"
+        ? require("./utils/linux-overlay-window-policy").creationOptions(process.platform)
+        : { focusable: false, type: process.platform === "darwin" ? "panel" : "notification" }),
       hasShadow: false,
       fullscreenable: false,
-      type: "notification",
       webPreferences: {
         preload: path.join(__dirname, "preload.js"),
         contextIsolation: true,
         nodeIntegration: false,
         backgroundThrottling: false,
+        zoomMode: "isolated",
+        zoomFactor: OverlayLayout.normalizeScale(overlayScalePreview ?? cachedPreferences?.overlayScale) / 100,
       },
     });
   } catch (err) {
@@ -30177,21 +31162,74 @@ function createOverlayWindow(selectedConfig, initialPresented = true) {
     });
     throw err;
   }
+  if (process.platform === "linux") {
+    overlayLogger.info("overlay:lifecycle", { stage: "browserwindow-created", id: overlayWindow.id });
+    overlayWindow.webContents.once("did-finish-load", () => overlayLogger.info("overlay:lifecycle", { stage: "renderer-loaded" }));
+    overlayWindow.once("ready-to-show", () => overlayLogger.info("overlay:lifecycle", { stage: "ready-to-show" }));
+    overlayWindow.on("show", () => overlayLogger.info("overlay:lifecycle", { stage: "shown" }));
+  }
+  if (process.platform === "linux") linuxOverlayInput?.attach(overlayWindow, () => overlayInteractive);
+  if (process.platform === "linux") linuxOverlayPlacement?.attach(overlayWindow, initialBounds);
+  if (process.platform === "linux") linuxWindowDiagnostics.track(overlayWindow, { kind: "overlay", position: "saved-or-default", display: screen.getPrimaryDisplay(),
+    requestedBounds: initialBounds, isInteractive: () => overlayInteractive });
+  overlayWindowLayout = require("./utils/overlay-window-layout").attach({
+    window: overlayWindow, screen,
+    getPreferences: () => cachedPreferences,
+    saveSize: size => updatePreferences({ overlayWindowSize: size }),
+    ...(process.platform === "linux" ? {
+      onBoundsApplied: bounds => linuxOverlayPlacement?.reconcile(overlayWindow, bounds, "layout"),
+    } : {}),
+    ...(["linux", "win32"].includes(process.platform) ? {
+      deferResizeSave: true,
+      onResizeEnd: token => {
+        if (process.platform === "linux") linuxOverlayInteraction.stopResizePointer(token);
+        else windowsOverlayResizePointer?.stop(token);
+        if (overlayWindow && !overlayWindow.isDestroyed() && !overlayWindow.webContents.isDestroyed()) overlayWindow.webContents.send("overlay:resize:ended", { token });
+      },
+    } : {}),
+    onResizeStart: () => {
+      stopOverlayGlobalDrag();
+      if (process.platform === "darwin") macOverlayDrag?.stop("resize");
+      if (process.platform === "linux") {
+        linuxOverlayDrag?.stop("resize");
+        linuxOverlayPlacement?.cancel(overlayWindow);
+      }
+    },
+    onActivity: () => { if (process.platform === "linux") linuxOverlayInteraction.activity("resize"); },
+    warn: (event, data) => overlayLogger.warn(event, data),
+  });
+  if (overlayScalePreview != null) overlayWindowLayout.previewScale(overlayScalePreview);
   overlayPresented = !!initialPresented;
   overlayReadyToShow = false;
   overlayVisibleAckSatisfied = false;
   overlayPendingVisibleAckShow = overlayPresented;
   overlayLogger.debug("create-overlay:browserwindow-created", {
-    width: 450,
-    height: 950,
-    position: { x: width - 470, y: 20 },
+    ...initialBounds,
   });
 
   overlayWindow.setAlwaysOnTop(true, "screen-saver");
   // Keep this as one-time setup; avoid frequent retoggles during runtime moves/snaps.
-  overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  overlayWindow.setVisibleOnAllWorkspaces(true, {
+    visibleOnFullScreen: true,
+    ...(process.platform === "darwin" ? { skipTransformProcessType: true } : {}),
+  });
   overlayWindow.setFullScreenable(false);
-  overlayWindow.setFocusable(false);
+  if (process.platform === "darwin") overlayLogger.info("overlay:macos:window-policy", {
+    type: "panel", focusable: false, level: "screen-saver", visibleOnFullScreen: true,
+    skipTransformProcessType: true,
+    bounds: overlayWindow.getBounds(),
+  });
+  if (process.platform === "linux") applyOverlayFocusMode();
+  else overlayWindow.setFocusable(false);
+  if (process.platform === "linux") {
+    const nativeWindow = overlayWindow;
+    linuxOverlayInteraction.prepare(nativeWindow).then(() => {
+      if (overlayWindow === nativeWindow && !nativeWindow.isDestroyed()) maybeShowOverlayAfterRendererReady("linux-native-ready");
+    }).catch(error => {
+      overlayLogger.warn("overlay:interaction:prepare-failed", { error: error.message, fallback: "passive-overlay" });
+      if (overlayWindow === nativeWindow && !nativeWindow.isDestroyed()) maybeShowOverlayAfterRendererReady("linux-native-unavailable");
+    });
+  }
   overlayWindow.setSkipTaskbar(true);
   setOverlayWindowOpacitySafely(0, "createOverlayWindow:initial");
   //setOverlayInteractive(false);
@@ -30256,6 +31294,7 @@ function createOverlayWindow(selectedConfig, initialPresented = true) {
       selectedConfig: selectedConfig || null,
     });
     overlayWindow.webContents.send("load-overlay-data", selectedConfig);
+    overlayWindow.webContents.send("overlay-controller-runtime-state", buildOverlayControllerRuntimeState(cachedPreferences));
     overlayWindow.webContents.send("overlay:interactive-state", { interactive: overlayInteractive });
     overlayWindow.webContents.send("set-language", {
       language: selectedLanguage,
@@ -30284,6 +31323,8 @@ function createOverlayWindow(selectedConfig, initialPresented = true) {
 
   overlayWindow.on("closed", () => {
     overlayLogger.info("create-overlay:closed");
+    if (process.platform === "darwin") macOverlayDrag?.stop("window-closed");
+    if (process.platform === "linux") linuxOverlayDrag?.stop("window-closed");
     try {
       overlayControllerService?.notifyOverlayPresentationChanged?.(
         false,
@@ -30293,6 +31334,7 @@ function createOverlayWindow(selectedConfig, initialPresented = true) {
     clearOverlayVisibilityAckTimeout();
     clearOverlayTopmostBoostTimer();
     stopOverlayGlobalDrag();
+    overlayWindowLayout = null;
     overlayWindow = null;
     pendingOverlayNotificationNavigation = null;
     overlayNavigationRendererReadyWebContentsId = null;
@@ -30549,6 +31591,16 @@ async function launchConfiguredExecutable(exeOrPayload, argsString, workingDirec
         );
         if (configPath && fs.existsSync(configPath)) {
           configData = JSON.parse(fs.readFileSync(configPath, "utf8"));
+          if (process.platform === "darwin") {
+            try {
+              const original = JSON.stringify(configData);
+              if (await require("./utils/macos-process-identity").repair(configData, { allowDiscovery: false })) {
+                const latest = JSON.parse(fs.readFileSync(configPath, "utf8"));
+                if (JSON.stringify(latest) === original) writeJsonAtomicSync(configPath, configData, { backup: true });
+                else configData = latest;
+              }
+            } catch (error) { appLogger.warn("macos:process-identity:repair-failed", { configName: requestedConfigName, error: error.message }); }
+          }
         }
       }
 
@@ -30586,12 +31638,20 @@ async function launchConfiguredExecutable(exeOrPayload, argsString, workingDirec
             : path.dirname(exePath);
       const launchExecutable = isAppsFolderTarget ? "explorer.exe" : exePath;
       const launchArgs = isAppsFolderTarget ? [exePath] : args;
+      const nativePlan = process.platform !== "win32" ? await require("./utils/posix-game-launch").planLaunch(configData, exePath, args) : null;
+      if (nativePlan?.kind === "uri") {
+        if (process.platform === "linux") await require("./utils/linux-open-uri").openGameUri(nativePlan.uri);
+        else await shell.openExternal(nativePlan.uri);
+        if (cachedPreferences?.minimizeToTrayOnPlay) minimizeWindow({ toTray: true, source: "play-uri" });
+        return { success: true, configName: requestedConfigName, playtimeTrackingStarted: false, playtimeTrackingPending: true };
+      }
       const script = require("./utils/game-script-launch").scriptLaunch(launchExecutable, launchArgs);
-      const child = spawn(script?.executable || launchExecutable, script?.args || launchArgs, {
+      const child = spawn(nativePlan?.executable || script?.executable || launchExecutable, nativePlan?.args || script?.args || launchArgs, {
         cwd,
         detached: true,
         ...(script ? { env: script.env, windowsHide: true, windowsVerbatimArguments: script.windowsVerbatimArguments || false } : {}),
         ...(ps3Launch ? { env: { ...process.env, ...ps3Launch.env } } : {}),
+        ...(nativePlan ? { env: nativePlan.env } : {}),
         stdio: waitForPs4Runtime ? ["ignore", "ignore", "pipe"] : "ignore",
       });
       if (waitForPs4Runtime) {
@@ -30614,7 +31674,7 @@ async function launchConfiguredExecutable(exeOrPayload, argsString, workingDirec
           );
         } else if (err.code === "EACCES") {
           notifyError(
-            "❌ Permission denied. Try running the app as administrator or check file permissions.",
+            process.platform === "win32" ? "❌ Permission denied. Try running the app as administrator or check file permissions." : "Permission denied. Check the executable and directory permissions.",
           );
         } else {
           notifyError(
@@ -30627,16 +31687,16 @@ async function launchConfiguredExecutable(exeOrPayload, argsString, workingDirec
       if (requestedConfigName && configData && cachedPreferences?.minimizeToTrayOnPlay === true) {
         child.once("spawn", () => {
           if (isQuitting || !mainWindow || mainWindow.isDestroyed()) return;
-          minimizeWindow();
+          minimizeWindow({ toTray: true, source: "play-spawn" });
           execLogger.info("play:minimized-to-tray", { configName: requestedConfigName, pid: child.pid || null });
         });
       }
 
       if (requestedConfigName && configData) {
-        if (waitForPs4Runtime) {
+        if (waitForPs4Runtime || nativePlan?.pending) {
           // The launcher may spend minutes preparing the game, or stop before
           // bb-probe starts. Only verified runtime detection starts playtime.
-          appLogger.info("ps4recomp:play:awaiting-runtime", { configName: requestedConfigName, launcherPid: child.pid || null });
+          appLogger.info(nativePlan?.pending ? "play:awaiting-runtime" : "ps4recomp:play:awaiting-runtime", { configName: requestedConfigName, launcherPid: child.pid || null });
         } else {
           configData.__playtimeKey = requestedConfigName;
           if (child?.pid) {
@@ -30666,8 +31726,8 @@ async function launchConfiguredExecutable(exeOrPayload, argsString, workingDirec
         success: true,
         pid: child?.pid || null,
         configName: requestedConfigName || null,
-        playtimeTrackingStarted: Boolean(requestedConfigName && configData && !waitForPs4Runtime),
-        ...(waitForPs4Runtime ? { playtimeTrackingPending: true } : {}),
+        playtimeTrackingStarted: Boolean(requestedConfigName && configData && !waitForPs4Runtime && !nativePlan?.pending),
+        ...(waitForPs4Runtime || nativePlan?.pending ? { playtimeTrackingPending: true } : {}),
       };
     } catch (err) {
       notifyError(
@@ -30831,6 +31891,7 @@ function stopEpicOfficialActivePollIfMatches(
   ) {
     return;
   }
+
   if (
     reason === "process-exit" &&
     isEpicOfficialConfigSelectedForPolling(state.configName)
@@ -31154,7 +32215,7 @@ async function runXboxPcActivePoll(trigger = "manual") {
   const generation = xboxPcActivePollGeneration;
   const job = (async () => {
     const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
-    if (normalizePlatform(config?.platform) !== "xbox-pc") {
+    if (normalizePlatform(config?.platform) !== "xbox-pc" || fh2Achievements.isConfig(config)) {
       stopXboxPcActivePoll("platform-changed", { trigger });
       return;
     }
@@ -31290,6 +32351,11 @@ async function runXboxPcActivePoll(trigger = "manual") {
 function startXboxPcActivePoll(configName, reason = "active-config") {
   const safeName = sanitizeConfigName(configName || "");
   if (!safeName) return false;
+  try {
+    if (fh2Achievements.isConfig(JSON.parse(fs.readFileSync(resolveConfigJsonPath(configsDir, safeName), "utf8")))) {
+      stopXboxPcActivePoll("local-fh2-provider"); return false;
+    }
+  } catch { return false; }
   if (!isXboxPcConfigActiveForPolling(safeName)) return false;
   if (xboxPcActivePollState?.configName === safeName) return true;
   stopXboxPcActivePoll("restart", { nextConfig: safeName });
@@ -31720,6 +32786,13 @@ function startEpicOfficialActivePoll(configName, reason = "active-config") {
   return true;
 }
 
+function toggleOverlayFromCommand() {
+  if (isBootOnboardingGatePending() || global.bootOnboardingRequired || !selectedConfig) return;
+  if (overlayWindow && !overlayWindow.isDestroyed() && isOverlayEffectivelyPresented()) setOverlayPresented(false);
+  else if (!overlayWindow || overlayWindow.isDestroyed()) createOverlayWindow(selectedConfig);
+  else setOverlayPresented(true);
+}
+
 ipcMain.on("toggle-overlay", (_event, selectedConfig) => {
   if (isBootOnboardingGatePending() || global.bootOnboardingRequired) return;
   const requestedConfig = isNonEmptyString(selectedConfig)
@@ -31828,8 +32901,21 @@ ipcMain.on(
   },
 );
 
-function minimizeWindow() {
-  if (mainWindow) mainWindow.hide();
+function minimizeWindow(options = {}) {
+  if (mainWindow) {
+    let linuxTray = false;
+    if (process.platform === "linux" && options.toTray === true) {
+      const trayAvailable = linuxTrayHost?.available() === true;
+      const gameMode = getPlatformCapabilities().gameMode === true;
+      linuxTray = trayAvailable || gameMode;
+      windowLogger.info("main-window:tray-action", {
+        source: options.source || "unknown", trayAvailable, gameMode,
+        action: linuxTray ? "hide" : "minimize",
+      });
+    }
+    if (process.platform !== "win32" && !linuxTray) mainWindow.minimize();
+    else mainWindow.hide();
+  }
 }
 
 function maximizeWindow() {
@@ -31847,7 +32933,7 @@ function closeWindow() {
     const shouldCloseToTray =
       cachedPreferences?.closeToTray === true || global.closeToTray === true;
     if (shouldCloseToTray && !isQuitting) {
-      mainWindow.hide();
+      minimizeWindow({ toTray: true, source: "close-button" });
       return;
     }
   }
@@ -31887,8 +32973,22 @@ ipcMain.on("overlay:drag-region", (event, payload) => {
   if (win.id !== overlayWindow.id) return;
   const h = Number(payload?.height);
   if (!Number.isFinite(h) || h <= 0) return;
-  overlayDragRegionHeight = Math.round(h);
+  overlayDragRegionHeight = Math.round(h * overlayWindow.webContents.getZoomFactor());
 });
+function ownsOverlayResize(event) {
+  return overlayWindow && !overlayWindow.isDestroyed() && event.sender === overlayWindow.webContents && event.senderFrame === event.sender.mainFrame;
+}
+ipcMain.handle("overlay:resize:start", (event, direction) => {
+  if (!ownsOverlayResize(event)) return null;
+  const token = overlayWindowLayout?.beginResize(direction) ?? null;
+  if (!token) return null;
+  const nativePointer = process.platform === "linux"
+    ? linuxOverlayInteraction.startResizePointer(overlayWindow, token)
+    : process.platform === "win32" && windowsOverlayResizePointer.start(overlayWindow, token);
+  return nativePointer ? { token, nativePointer: true } : token;
+});
+ipcMain.on("overlay:resize:move", (event, token) => { if (ownsOverlayResize(event)) overlayWindowLayout?.moveResize(token); });
+ipcMain.on("overlay:resize:end", (event, token) => { if (ownsOverlayResize(event)) overlayWindowLayout?.endResize(token); });
 ipcMain.on("tray:action", (_event, action) => {
   const cmd = String(action || "").toLowerCase();
   if (cmd === "show") {
@@ -31952,6 +33052,26 @@ ipcMain.on("tray:action", (_event, action) => {
 });
 
 app.whenReady().then(async () => {
+  if (process.platform === "linux") {
+    appLogger.info("platform:session", { ...require("./utils/linux-session").getLinuxSession(), ...getPlatformCapabilities() });
+    if (readPrefsSafe().deckyIntegrationEnabled === true) await configureDeckyBridge(true).catch(() => {});
+    linuxTrayHost = require("./utils/linux-tray-host").createTrayHost();
+    const gamescope = require("./utils/linux-gamescope").createGamescope({ platform: getPlatformCapabilities().windowBackend === "x11" ? "linux" : "unsupported", log: (event, data) => appLogger.info(event, data) });
+    if (gamescope.active()) process.env.ACHIEVEMENTS_GAMESCOPE = "1";
+    app.on("browser-window-created", (_event, win) => {
+      win.webContents.on("dom-ready", () => {
+        if (!win.isDestroyed() && win.isAlwaysOnTop()) gamescope.mark(win);
+      });
+    });
+    onLinuxWillQuit(() => { gamescope.dispose(); linuxTrayHost.stop(); });
+  }
+  if (process.platform === "linux" && app.isPackaged) {
+    await require("./utils/linux-desktop-entry").install({ executable: process.env.APPIMAGE || process.execPath, icon: ICON_PNG_PATH })
+      .catch(error => appLogger.warn("platform:desktop-entry:failed", { error: error.message }));
+    const startup = require("./utils/startup-task");
+    if (await startup.hasStartupTask()) await startup.createStartupTask(buildStartupCommandLine())
+      .catch(error => appLogger.warn("platform:startup-refresh:failed", { error: error.message }));
+  }
   await notificationDisplays.refresh();
   if (startupProfileRestoreResult?.recoveryRequired) {
     const restoreDir = path.join(app.getPath("userData"), ".profile-restore");
@@ -31969,6 +33089,28 @@ app.whenReady().then(async () => {
     platform: process.platform,
     arch: process.arch,
   });
+  try {
+    if (startupProfileRestoreResult?.applied && cachedPreferences.automaticBackup) {
+      await updatePreferences({ automaticBackup: { ...cachedPreferences.automaticBackup, enabled: false } });
+    }
+    automaticBackupController = require("./utils/automatic-backup").createAutomaticBackup({
+      userDataDir: app.getPath("userData"), appVersion: app.getVersion(), runWorker: runProfileBackupWorker, logger: profileBackupLogger,
+      busy: postponePlaying => isQuitting || hasActiveGenerationProgress() ? "busy" : postponePlaying && hasActivePlaytimeSession() ? "playing" : "",
+      prepare: async () => {
+        await waitForPlaytimeWrites();
+        flushPlaytimeSessions();
+        achievementCacheMetaStore.flushSync();
+        await dashboardSummaryStore.flush();
+      },
+    });
+    if (startupProfileRestoreResult?.applied) automaticBackupController.invalidateDestination();
+    automaticBackupController.configure(cachedPreferences.automaticBackup);
+    automaticBackupController.start();
+  } catch (error) {
+    automaticBackupController?.stop(); automaticBackupController = null;
+    automaticBackupStartupError = error.message;
+    profileBackupLogger.warn("automatic-backup:startup-failed", { error: error.message });
+  }
   if (startupProfileRestoreResult?.applied) {
     profileBackupLogger.info("profile-backup:restore-applied", {
       createdAt: startupProfileRestoreResult.createdAt || null,
@@ -32108,6 +33250,7 @@ app.whenReady().then(async () => {
   cleanupOrphanedNativePresetPreviews();
   cleanupOrphanedSanPresetPreviews();
   copyProgressTemplateToUserPresetsOnce();
+  prepareSanSounds();
   void pruneAppUpdatePendingCache({ trigger: "startup" });
 
   if (!mainWindow || mainWindow.isDestroyed()) {
@@ -32124,6 +33267,10 @@ app.whenReady().then(async () => {
   schedulePostBootUiInitialization();
   initializeStartupAppUpdater();
   app.on("activate", () => {
+    if (process.platform === "darwin") {
+      showMainWindowRespectingPrefs();
+      return;
+    }
     if (BrowserWindow.getAllWindows().length === 0) {
       createMainWindow();
     }
@@ -32131,6 +33278,7 @@ app.whenReady().then(async () => {
 });
 
 app.on("will-quit", () => {
+  windowsOverlayResizePointer?.stop();
   closeLivePresetPreview();
   // Delayed timers are unref'ed, so they cannot clean temporary drafts after exit.
   // All application windows have closed by will-quit; remove only our preview dirs.
@@ -32188,14 +33336,6 @@ function showPresetProgressNotification(data, style) {
     ...NotificationPlacement.read("progress", cachedPreferences, data?.isTestProgress ? data : null),
   });
   progressPresetWindows.add(win);
-  let closeTimer = setTimeout(() => { if (!win.isDestroyed()) win.close(); }, durationMs + 15000);
-  win.webContents.once("did-finish-load", () => {
-    clearTimeout(closeTimer);
-    closeTimer = setTimeout(() => { if (!win.isDestroyed()) win.close(); }, durationMs);
-  });
-  win.webContents.once("did-fail-load", () => { if (!win.isDestroyed()) win.close(); });
-  win.webContents.once("render-process-gone", () => { if (!win.isDestroyed()) win.close(); });
-  win.once("closed", () => clearTimeout(closeTimer));
   notificationLogger.info("show-progress:preset", { preset: data.progressPreset, displayName: data?.displayName, durationMs });
   return win;
 }
@@ -32333,7 +33473,7 @@ function showProgressNotification(data) {
     skipTaskbar: true,
     hasShadow: false,
     show: false,
-    type: "notification",
+    type: process.platform === "darwin" ? "panel" : "notification",
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -32342,8 +33482,12 @@ function showProgressNotification(data) {
     },
   });
 
+  if (process.platform === "linux") linuxWindowDiagnostics.track(progressWindow, { kind: "progress", position, display: targetDisplay,
+    requestedBounds: { x, y, width: scaledProgressWidth, height: scaledProgressHeight } });
+
   progressWindow.setAlwaysOnTop(true, "screen-saver");
-  progressWindow.setVisibleOnAllWorkspaces(true);
+  if (process.platform === "darwin") applyMacNotificationWindowPolicy(progressWindow, "progress");
+  else progressWindow.setVisibleOnAllWorkspaces(true);
   progressWindow.setFullScreenable(false);
   progressWindow.setFocusable(false);
   progressWindow.setIgnoreMouseEvents(true, { forward: true });
@@ -32680,6 +33824,13 @@ ipcMain.on("show-test-playtime-notification", (_event, options = {}) => {
 });
 
 function createPlaytimeWindow(playData = {}) {
+  if (isQuitting) return;
+  if (playData.isTestPlaytime !== true && isPlaytimeBootPending()) {
+    windowLogger.info("playtime:notification-suppressed", {
+      phase: playData.phase || "start", displayName: playData.displayName || playData.name || null, reason: "boot-in-progress",
+    });
+    return;
+  }
   const requestedAt = performance.now();
   windowLogger.info("create-playtime-window:start", {
     displayName: playData?.displayName || playData?.name || null,
@@ -32690,6 +33841,14 @@ function createPlaytimeWindow(playData = {}) {
 
   const prefs = cachedPreferences || {};
   if (!isTestPlaytime && (prefs.disablePlaytime === true || global.disablePlaytime === true)) return;
+
+  if (tryLinuxDeckyNotification(normalizePlayPayload(playData), {kind:"playtime",durationMs:getNotificationTimingPreferences("playtime",prefs).duration*1000,
+    fallback:()=>showLinuxSystemNotification(normalizePlayPayload(playData),"playtime")})) return;
+
+  if (process.platform === "linux" && (getPlatformCapabilities().nativeNotificationFallback || LinuxNotificationRouting.selected(playData, prefs, "playtime", getPlatformCapabilities().gameMode) === "system")) {
+    return showLinuxSystemNotification(normalizePlayPayload(playData), "playtime", undefined,
+      { durationMs: getNotificationTimingPreferences("playtime", prefs).duration * 1000 });
+  }
 
   if (playtimeWindow && !playtimeWindow.isDestroyed()) {
     pendingPlayData = normalizePlayPayload(playData);
@@ -32750,7 +33909,7 @@ function createPlaytimeWindow(playData = {}) {
     x,
     y,
     frame: false,
-    type: "notification",
+    type: process.platform === "darwin" ? "panel" : "notification",
     alwaysOnTop: true,
     transparent: true,
     resizable: false,
@@ -32765,6 +33924,8 @@ function createPlaytimeWindow(playData = {}) {
       backgroundThrottling: false,
     },
   });
+  if (process.platform === "linux") linuxWindowDiagnostics.track(localWindow, { kind: "playtime", position: "center-top", display: getNotificationDisplay(),
+    requestedBounds: { x, y, width: scaledWinWidth, height: scaledWinHeight } });
   windowLogger.info("create-playtime-window:browserwindow-created", {
     createMs: Math.round(performance.now() - requestedAt),
     size: { width: scaledWinWidth, height: scaledWinHeight },
@@ -32774,7 +33935,8 @@ function createPlaytimeWindow(playData = {}) {
   });
   playtimeWindow.setIgnoreMouseEvents(true, { forward: true });
   playtimeWindow.setAlwaysOnTop(true, "screen-saver");
-  playtimeWindow.setVisibleOnAllWorkspaces(true);
+  if (process.platform === "darwin") applyMacNotificationWindowPolicy(playtimeWindow, "playtime");
+  else playtimeWindow.setVisibleOnAllWorkspaces(true);
   playtimeWindow.setFullScreenable(false);
   playtimeWindow.setFocusable(false);
   playtimeWindow.loadFile("playtime.html");
@@ -33083,22 +34245,26 @@ async function upsertAutoSelectIndexEntryFromPath(filePath) {
 
   if (
     normalizePlatform(data?.platform) === "epic-official" &&
-    !hasProcessNameValue(data?.process_name)
+    (!hasProcessNameValue(data?.process_name) || (process.platform !== "win32" && !data.wine_prefix))
   ) {
-    const localInstall = resolveEpicLocalInstallation({
+    const localInstall = await resolveEpicLocalInstallation({
       namespace: data?.epic_namespace,
       catalogItemId: data?.epic_catalog_item_id,
       appName: data?.epic_app_name,
+      wine_prefix: data?.wine_prefix,
+      save_path: data?.save_path,
     });
     if (localInstall) {
       const nextData = {
         ...data,
+        ...(!data.wine_prefix && localInstall.wine_prefix ? { wine_prefix: localInstall.wine_prefix } : {}),
         save_path: data?.save_path || localInstall.installLocation || "",
         executable: data?.executable || localInstall.executablePath || "",
         arguments: data?.arguments || localInstall.additionalCommandArgs || "",
         process_name: data?.process_name || localInstall.processName || "",
       };
       const shouldPersist =
+        nextData.wine_prefix !== data.wine_prefix ||
         nextData.save_path !== (data?.save_path || "") ||
         nextData.executable !== (data?.executable || "") ||
         nextData.arguments !== (data?.arguments || "") ||
@@ -33116,6 +34282,19 @@ async function upsertAutoSelectIndexEntryFromPath(filePath) {
     }
   }
 
+  if (process.platform === "darwin") {
+    try {
+      const original = JSON.stringify(data);
+      if (await require("./utils/macos-process-identity").repair(data)) {
+        if (JSON.stringify(JSON.parse(fs.readFileSync(filePath, "utf8"))) !== original) {
+          queueAutoSelectIndexUpsertFromConfigPath(filePath);
+          return;
+        }
+        writeJsonAtomicSync(filePath, data, { backup: true });
+        appLogger.info("macos:process-identity:repaired", { configName: safeName, processName: data.process_name, executable: data.executable });
+      }
+    } catch (error) { appLogger.warn("macos:process-identity:repair-failed", { configName: safeName, error: error.message }); }
+  }
   const exeLowers = getProcessExecutableNames(data?.process_name);
   if (!exeLowers.length) {
     removeAutoSelectIndexEntry(safeName);
@@ -33482,6 +34661,7 @@ function normalizeProcessCmdLine(proc) {
 }
 
 function getConfigProcessArgTokens(configData) {
+  if (require("./utils/larp-achievements").isConfig(configData)) return [configData.pc_port_game_executable].filter(Boolean);
   if (normalizePlatform(configData?.platform) === "ps3recomp") return configData.executable ? [configData.executable.toLowerCase()] : [];
   if (!configData || typeof configData !== "object") return [];
   if (Array.isArray(configData.__processArgsTokens)) {
@@ -33531,12 +34711,13 @@ async function enrichProcessCommandLinesForAutoSelect(procsByExe) {
       const entry = autoSelectIndex.configEntries.get(configName);
       return (
         getConfigProcessArgTokens(entry?.data).length > 0 ||
-        isXLiveLessNessConfig(entry?.data) || ["ps3recomp", "ps4recomp"].includes(normalizePlatform(entry?.data?.platform))
+        localGfwl.isLocalGfwlConfig(entry?.data) || ["ps3recomp", "ps4recomp"].includes(normalizePlatform(entry?.data?.platform))
       );
     });
     if (!requiresArguments) continue;
     const requiresPs4RuntimeIdentity = Array.from(configNames).some((configName) =>
-      ["ps3recomp", "ps4recomp"].includes(normalizePlatform(autoSelectIndex.configEntries.get(configName)?.data?.platform)));
+      ["ps3recomp", "ps4recomp"].includes(normalizePlatform(autoSelectIndex.configEntries.get(configName)?.data?.platform)) ||
+      require("./utils/larp-achievements").isConfig(autoSelectIndex.configEntries.get(configName)?.data));
 
     for (const proc of Array.isArray(procs) ? procs : []) {
       const pid = Math.floor(Number(proc?.pid));
@@ -33599,6 +34780,7 @@ async function enrichProcessCommandLinesForAutoSelect(procsByExe) {
 }
 
 function getProcessConfigMatchKind(proc, configData, configName) {
+  if (!require("./utils/process-source-match").matchesProcessSource(configData, proc)) return PROCESS_CONFIG_MATCH.NONE;
   if (normalizePlatform(configData?.platform) === "ps3recomp") {
     return ps3Recomp.matchesProcess(configData, proc || {}) ? PROCESS_CONFIG_MATCH.EXACT_ARGUMENTS : PROCESS_CONFIG_MATCH.NONE;
   }
@@ -33634,7 +34816,10 @@ function resolveXLiveLessNessAchievementCacheProfile(
   platform = "steam",
   options = null,
 ) {
-  const normalizedPlatform = normalizePlatform(platform) || "steam";
+  const normalizedPlatform = achievementCachePlatform(configName, platform);
+  if (normalizedPlatform === "xlive-steamworks") {
+    return xliveSteamworks.cacheProfile(readConfigForAchievementCache(configName), normalizeAchievementCacheOptions(options));
+  }
   if (normalizedPlatform !== "xlivelessness") return "";
   const resolved = normalizeAchievementCacheOptions(options);
   const explicitProfile = String(
@@ -34123,7 +35308,7 @@ async function reconcileDashboardSummaryEntry(
     return false;
   }
 
-  const platform = normalizePlatform(config?.platform) || "steam";
+  const platform = normalizePlatform(integrationPlatform(config)) || "steam";
   const { snapshot, cachePath, cacheAvailable } =
     await loadDashboardAchievementSnapshot(safeName, platform,
       platform === "kytyps5" ? kytyTrophy.profileOptions(config) : platform === "x360recomp" ? x360Recomp.profileOptions(config) : null);
@@ -34947,12 +36132,15 @@ ipcMain.handle("resolve-icon-url", async (_event, configPath, rel) => {
 
 const {
   configureGeneratedConfigPlatinum,
+  configureGeneratedConfigExecutable,
+  isGeneratedConfigEnrichmentPending,
   configureAutoGenerationBlacklist,
   generateGameConfigs,
   generateConfigsForAppIds,
   generateConfigForAppId,
 } = require("./utils/auto-config-generator");
 configureGeneratedConfigPlatinum(file => queueConfigPlatinumLookup(path.basename(file, ".json")));
+configureGeneratedConfigExecutable(() => broadcastToAll("configs:changed"));
 configureAutoGenerationBlacklist((result) => {
   const { blacklistScope } = require("./utils/emulator-generation-result");
   const scope = blacklistScope(result);
@@ -35014,6 +36202,7 @@ configureAutoGenerationBlacklist((result) => {
 });
 const {
   loadAchievementsFromSaveFile,
+  inspectLocalAchievementSource,
   alignUplaySnapshotToConfig,
   getSafeLocalizedText,
   buildCrcNameMap,
@@ -35058,7 +36247,7 @@ function resolveGameBarWidgetGameImagePath(config = {}) {
   }
 
   const appid = String(config?.appid || config?.appId || "").trim();
-  const platform = normalizePlatform(config?.platform) || "steam";
+  const platform = normalizePlatform(integrationPlatform(config)) || "steam";
   if (!appid) return ICON_PNG_PATH;
   const imagesRoot = path.join(app.getPath("userData"), "images");
   for (const candidatePlatform of getImagePlatformCandidates(appid, platform)) {
@@ -35377,7 +36566,7 @@ async function buildGameBarWidgetSnapshotInternal({
     };
   }
 
-  const platform = normalizePlatform(config?.platform) || "steam";
+  const platform = normalizePlatform(integrationPlatform(config)) || "steam";
   const appid = String(config?.appid || config?.appId || "").trim();
   const schemaPath = resolveConfigSchemaPath(config);
   const gameImagePath = resolveGameBarWidgetGameImagePath(config);
@@ -35711,7 +36900,7 @@ const {
   syncEpicOfficialAchievements,
 } = require("./utils/epic-official");
 const {
-  resolveEpicLocalInstallation,
+  resolveEpicLocalInstallationAsync: resolveEpicLocalInstallation,
 } = require("./utils/epic-local-installations");
 const {
   XBOX_PC_CLIENT_ID,
@@ -35813,8 +37002,15 @@ async function seedManualConfigsAtBoot() {
     const seedKey = buildCacheSeedKey(config);
     if (seedKey && bootSeededCacheKeys.has(seedKey)) return;
 
-    const platform = normalizePlatform(config?.platform) || "steam";
+    const platform = normalizePlatform(integrationPlatform(config)) || "steam";
 
+    if (fh2Achievements.isConfig(config)) {
+      const previous = (await loadPreviousAchievements(configFileName, platform)) || {};
+      try { if (!deepEqual(JSON.parse(fs.readFileSync(full, "utf8")), config)) return; } catch { return; }
+      const parsed = fh2Achievements.loadConfigSnapshot(config, previous);
+      if (parsed.valid) seedCacheFromSnapshot(configFileName, parsed.snapshot, platform);
+      return;
+    }
     if (platform === "ps4recomp") {
       const options = ps4Recomp.cacheOptions(config);
       const previous = (await loadPreviousAchievements(configFileName, platform, options)) || {};
@@ -35983,9 +37179,9 @@ async function seedManualConfigsAtBoot() {
       return;
     }
 
-    if (platform === "xlivelessness" || isXLiveLessNessConfig(config)) {
+    if (localGfwl.isLocalGfwlConfig(config)) {
       try {
-        const stateFiles = listAllXLiveLessNessStateFiles(config);
+        const stateFiles = localGfwl.listAllStateFiles(config);
         let reconciledAnyProfile = false;
         for (const state of stateFiles) {
           const stateFile = String(state?.filePath || "").trim();
@@ -36019,7 +37215,7 @@ async function seedManualConfigsAtBoot() {
             platform,
             cacheOptions,
           );
-          const parsed = readXLiveLessNessSnapshot(stateFile, previous || {});
+          const parsed = localGfwl.readSnapshot(config, stateFile, previous || {});
           if (!parsed?.valid || !parsed.snapshot) continue;
           seedCacheFromSnapshot(
             configFileName,
@@ -36410,6 +37606,11 @@ function refreshRuntimeUplayMappingAsync() {
   }
 
   const script = path.join(__dirname, "utils", "match-uplay-steam.js");
+  const startedAt = Date.now();
+  const timeoutMs = 60_000;
+  uplayMappingLogger.info("uplay-mapping:child-start", {
+    script, outputPath: runtimeUplaySteamMapPath, steamDbPath: runtimeSteamDbPath, timeoutMs,
+  });
 
   const refreshWork = new Promise((resolve) => {
     execFile(
@@ -36417,15 +37618,23 @@ function refreshRuntimeUplayMappingAsync() {
       [script, `--output=${runtimeUplaySteamMapPath}`],
       {
         windowsHide: true,
+        timeout: timeoutMs,
+        // The mapping helper has no child processes. A hard deadline must
+        // also stop stalled DNS/CPU work before falling back to the local map.
+        killSignal: "SIGKILL",
         env: {
           ...getRuntimeUplayMappingEnv(),
           ELECTRON_RUN_AS_NODE: "1",
         },
       },
       (err, stdout, stderr) => {
+        const durationMs = Date.now() - startedAt;
+        const timedOut = !!err?.killed && durationMs >= timeoutMs;
+        if (timedOut) err.code = "UPLAY_MAPPING_REFRESH_TIMEOUT";
         const childResult = {
           ok: !err,
           error: err || null,
+          timedOut,
           stdout: String(stdout || "").trim(),
           stderr: String(stderr || "").trim(),
         };
@@ -36438,6 +37647,10 @@ function refreshRuntimeUplayMappingAsync() {
           script,
           outputPath: runtimeUplaySteamMapPath,
           steamDbPath: runtimeSteamDbPath,
+          durationMs,
+          timeoutMs,
+          timedOut,
+          code: childResult.error?.code || null,
         });
 
         resolve(childResult);
@@ -36651,6 +37864,10 @@ hydrateRuntimeMapping(uplaySteamMap);
 
 function applyConfigPlatformDefaults(payload = {}) {
   if (!payload || typeof payload !== "object") return payload;
+  if (isGroupedIntegration(payload)) {
+    payload.platform = groupPlatform(integrationPlatform(payload));
+    return payload;
+  }
   const normalizedPlatform = normalizePlatform(payload.platform);
   if (
     normalizedPlatform === "ps3recomp" || normalizedPlatform === "ps4recomp" ||
@@ -36667,7 +37884,7 @@ function applyConfigPlatformDefaults(payload = {}) {
     normalizedPlatform === "ea-official" ||
     normalizedPlatform === "xbox-pc" ||
     normalizedPlatform === "retroachievements" ||
-    normalizedPlatform === "xlivelessness"
+    (normalizedPlatform === "xlivelessness" || normalizedPlatform === "xlive-steamworks")
   ) {
     const sanitizedSpecial = sanitizeAppIdForPlatform(
       payload.appid || payload.appId || payload.steamAppId,
@@ -36730,6 +37947,7 @@ const SCHEMA_PLATFORM_DIRS = [
   "markerpatch",
   "madnesspatch",
   "xlivelessness",
+  "xlive-steamworks",
 ];
 
 function normalizeStoragePlatform(platform) {
@@ -36754,6 +37972,7 @@ function normalizeStoragePlatform(platform) {
   if (normalized === "kytyps5") return "kytyps5";
   if (normalized === "markerpatch") return "markerpatch";
   if (normalized === "madnesspatch") return "madnesspatch";
+  if (normalized === "xlive-steamworks") return "xlive-steamworks";
   if (normalized === "xlivelessness") return "xlivelessness";
   return "steam";
 }
@@ -36833,6 +38052,7 @@ function getPlatformForAppId(appid) {
           "markerpatch",
           "madnesspatch",
           "xlivelessness",
+          "xlive-steamworks",
         ]
       : [
           "epic-official",
@@ -36854,6 +38074,7 @@ function getPlatformForAppId(appid) {
           "markerpatch",
           "madnesspatch",
           "xlivelessness",
+          "xlive-steamworks",
         ];
     for (const p of order) {
       if (set.has(p)) return p;
@@ -36869,6 +38090,8 @@ function getImagePlatformCandidates(appid, platform) {
   const normalizedPlatform = normalizePlatform(platform) || "steam";
   const rawAppId = String(appid || "").trim();
   const candidates = [normalizedPlatform];
+  if (normalizedPlatform === "pcports") candidates.push("markerpatch", "madnesspatch");
+  if (normalizedPlatform === "xlivelessness") candidates.push("xlive-steamworks");
   const isLikelyEpicId = !!rawAppId && !/^\d+$/.test(rawAppId);
   if (isLikelyEpicId) {
     if (normalizedPlatform === "epic-official") {
@@ -37364,6 +38587,10 @@ function quoteForCmd(arg) {
 }
 
 function buildStartupCommandLine() {
+  if (process.platform !== "win32") return {
+    executable: process.env.APPIMAGE || process.execPath,
+    args: app.isPackaged ? ["--start-in-tray"] : [...stripAppNavigationArgs(process.argv.slice(1)), "--start-in-tray"],
+  };
   const exe = quoteForCmd(process.execPath);
   const argList = stripAppNavigationArgs(process.argv.slice(1)).map(
     quoteForCmd,
@@ -37376,6 +38603,9 @@ ipcMain.handle("startup:get-start-with-windows", async () => {
 });
 
 ipcMain.handle("startup:set-start-with-windows", async (_e, enabled) => {
+  if (process.platform === "darwin") {
+    throw new Error("Manage macOS automatic startup in System Settings → General → Login Items & Extensions.");
+  }
   if (enabled) {
     const commandLine = buildStartupCommandLine();
     await createStartupTask(commandLine);
@@ -37449,7 +38679,7 @@ ipcMain.handle(
       };
     }
 
-    const platform = normalizePlatform(config?.platform) || "steam";
+    const platform = normalizePlatform(integrationPlatform(config)) || "steam";
     const supportedPlatform =
       platform === "steam" ||
       platform === "steam-official" ||
@@ -37481,6 +38711,13 @@ ipcMain.handle(
       };
     }
 
+    if (fh2Achievements.isConfig(config)) {
+      const refreshed = await fh2Achievements.refreshRarity(config, { logger: rarityLogger,
+        isCancelled: () => !fs.existsSync(path.join(configsDir, `${safeName}.json`)) });
+      broadcastToAll("refresh-achievements-table", config.name || safeName);
+      await invalidateDashboardSummaryEntry(config.name || safeName, "fh2-rarity-updated");
+      return { success: true, configName: config.name || safeName, platform, appid: config.appid, ...refreshed };
+    }
     if (platform === "xbox-pc") {
       const titleId = String(
         config?.xbox_title_id || config?.appid || "",
@@ -38893,6 +40130,7 @@ const {
   getPlaytimeTotalsSnapshot,
   getLastPlayedSnapshot,
   setPlaytimeTotalAsync,
+  setLastPlayedAsync,
   hasPendingPlaytimeWrites,
   waitForPlaytimeWrites,
 } = require("./utils/playtime-store");
@@ -38956,6 +40194,24 @@ ipcMain.handle("playtime:set-total", async (_event, payload = {}) => {
     return { ok: true, ...info };
   } catch (error) {
     uiLogger.warn("playtime:edit-failed", { error: error?.message || String(error) });
+    return { ok: false };
+  }
+});
+
+ipcMain.handle("playtime:set-last-played", async (_event, payload = {}) => {
+  try {
+    if (typeof payload?.configName !== "string" || !payload.configName.trim() ||
+        !Number.isSafeInteger(payload.lastPlayedAt) || payload.lastPlayedAt < 0 || payload.lastPlayedAt > Date.now() ||
+        !readConfigForAchievementCache(payload.configName)) return { ok: false };
+    const configName = sanitizeConfigName(payload.configName);
+    const info = await setLastPlayedAsync(configName, payload.lastPlayedAt, () =>
+      require("./utils/playtime-log-watcher").setActiveLastPlayed(configName, payload.lastPlayedAt));
+    broadcastToAll("playtime:update", { configName, ...info });
+    broadcastToAll("playtime:last-played-updated", { configName, lastPlayedAt: info.updatedAt });
+    requestDashboardRefresh({ mode: "summary", reason: "last-played-edited", configName });
+    return { ok: true, ...info };
+  } catch (error) {
+    uiLogger.warn("playtime:last-played-edit-failed", { error: error?.message || String(error) });
     return { ok: false };
   }
 });
@@ -39079,6 +40335,8 @@ watchedFoldersApi = makeWatchedFolders({
     }
   },
   onPcPortConfigChanged: async (result) => {
+    if (result.discoveryIssue) { notifyWarn(result.discoveryIssue.error); return; }
+    if (result.enrichmentRequested) { queueLarpConfigEnrichment(result); return; }
     if (result.configUpdated || result.schemaUpdated) await invalidateDashboardSummaryEntry(result.name, "pcports-updated");
     if (!result.rarityOnly && (result.created || result.configUpdated || result.schemaUpdated)) {
       void ensureLocalGameHeader(result.appid, "pcports", result.name, result.displayName)
@@ -39099,7 +40357,7 @@ watchedFoldersApi = makeWatchedFolders({
     if (!result.progressOnly && (result.created || result.configUpdated || result.schemaUpdated)) {
       queueX360RecompImportRarity(result);
       void x360RecompArt.ensurePortrait(app.getPath("userData"), result.appid).then((imagePath) => {
-        if (imagePath) broadcastToAll("update-image", { appid: result.appid, platform: "x360recomp" });
+        if (imagePath) broadcastToAll("update-image", { appid: result.appid, platform: "x360recomp", image: { path: imagePath } });
       }).catch((error) => ipcLogger.warn("x360recomp:portrait:failed", { error: error.message }));
       void ensureLocalGameHeader(result.appid, "x360recomp", result.name, result.displayName)
         .catch((error) => ipcLogger.warn("x360recomp:landscape:failed", { error: error.message }));
@@ -39221,7 +40479,7 @@ scheduleManualCacheSeedAfterBoot();
 
 // === screenshots support ===
 let screenshot = null;
-if (process.platform !== "win32") {
+if (process.platform === "darwin") {
   try {
     screenshot = require("screenshot-desktop");
   } catch (e) {
@@ -39260,13 +40518,25 @@ ipcMain.handle("platinum:manual", async (_event, payload = {}) => {
     suppressNotify = false,
   } = payload || {};
   let usesNativePlatinum = false;
+  let usesExternalPlatinum = false;
+  let completionSnapshot;
   try {
     const configFile = resolveConfigJsonPath(configsDir, configName);
     if (configFile && fs.existsSync(configFile)) {
       const config = JSON.parse(fs.readFileSync(configFile, "utf8"));
       usesNativePlatinum = config?.native_platinum === true;
+      if (!usesNativePlatinum && config?.platinum_achievement?.kind === "completion") {
+        usesExternalPlatinum = true;
+        const presentation = await readLocalAchievementPresentation(configName);
+        const state = presentation?.snapshot?.[PlatinumEnrichment.COMPLETION_ID];
+        if (state?.synthetic_platinum !== true || state.earned !== true ||
+            state.required_achievement_ids?.some(name => presentation.snapshot[name]?.manual === true && presentation.snapshot[name]?.earned)) {
+          return { flagged: false, reason: "external-platinum-incomplete" };
+        }
+        completionSnapshot = presentation.snapshot;
+      }
     }
-  } catch {}
+  } catch { if (usesExternalPlatinum) return { flagged: false, reason: "external-platinum-unavailable" }; }
   const flagged = markConfigPlatinumFlag(configName);
   const alreadyFlagged = flagged === false;
   if (
@@ -39281,6 +40551,7 @@ ipcMain.handle("platinum:manual", async (_event, payload = {}) => {
       platform,
       savePath,
       configPath,
+      snapshot: completionSnapshot,
       isActive: false,
     });
   }
@@ -39293,7 +40564,7 @@ function resolveManualAchievementCacheContext(configName) {
   const configPath = path.join(configsDir, `${safeName}.json`);
   if (!fs.existsSync(configPath)) return null;
   const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
-  const platform = normalizePlatform(config?.platform) || "steam";
+  const platform = normalizePlatform(integrationPlatform(config)) || "steam";
   const options = {
     appid: config?.appid || "",
     savePath: config?.save_path || "",
@@ -39325,21 +40596,54 @@ function resolveManualAchievementCacheContext(configName) {
 }
 
 let recompProfileUpdate = Promise.resolve();
+ipcMain.handle("ps4recomp:set-profile", (_event, payload = {}) => {
+  const operation = recompProfileUpdate.catch(() => {}).then(async () => {
+    const safeName = sanitizeConfigName(payload.configName || "");
+    if (!safeName || !require("./utils/evac-installation").token(payload.profile)) throw new Error("Invalid EVAC PS4 profile");
+    const configFile = path.join(configsDir, `${safeName}.json`), adapter = require("./utils/ps4-recomp-evac");
+    let config = JSON.parse(fs.readFileSync(configFile, "utf8"));
+    adapter.selectProfile({ ...config }, payload.profile); // Validate before stopping an unrelated config's watcher.
+    if (config.ps4_recomp_evac_profile === payload.profile) return { success: true };
+    await watchedFoldersApi?.stopRecompConfig(safeName, "ps4recomp");
+    try {
+      config = JSON.parse(fs.readFileSync(configFile, "utf8"));
+      adapter.selectProfile(config, payload.profile);
+      config.save_path = ps4Recomp.progressPath(config);
+      const cached = readCacheSilent(safeName, "ps4recomp", ps4Recomp.cacheOptions(config)) || {};
+      const parsed = ps4Recomp.loadConfigSnapshot(config, cached);
+      if (!parsed.valid) throw new Error(parsed.error);
+      const schema = readJsonSafe(path.join(config.config_path, "achievements.json"));
+      config.platinum = Array.isArray(schema) && schema.length > 0 && schema.every(entry => parsed.snapshot[String(entry.name)]?.earned);
+      writeJsonAtomicSync(configFile, config, { backup: true });
+    } finally { await watchedFoldersApi?.refreshRecompConfig(safeName, "ps4recomp"); }
+    await invalidateDashboardSummaryEntry(safeName, "ps4recomp-profile-changed");
+    if (selectedConfig === safeName) {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("refresh-achievements-table");
+      if (overlayWindow && !overlayWindow.isDestroyed()) overlayWindow.webContents.send("load-overlay-data", safeName);
+    }
+    requestDashboardRefresh({ mode: "full", reason: "ps4recomp-profile-changed" });
+    return { success: true };
+  });
+  recompProfileUpdate = operation;
+  return operation;
+});
 ipcMain.handle("x360recomp:set-profile", (_event, payload = {}) => {
   const operation = recompProfileUpdate.catch(() => {}).then(async () => {
     const safeName = sanitizeConfigName(payload.configName || "");
     const configFile = path.join(configsDir, `${safeName}.json`);
     if (!safeName || !x360Recomp.validProfile(payload.profile)) throw new Error("Invalid recomp profile");
     let config = JSON.parse(fs.readFileSync(configFile, "utf8"));
-    if (normalizePlatform(config.platform) !== "x360recomp" || !Object.hasOwn(config.x360_recomp_profiles || {}, payload.profile) ||
+    if (normalizePlatform(integrationPlatform(config)) !== "x360recomp" || !Object.hasOwn(config.x360_recomp_profiles || {}, payload.profile) ||
         ["pending", "tsv-directory"].includes(config.x360_recomp_progress?.[payload.profile]?.format)) throw new Error("Unknown recomp profile");
     if (config.x360_recomp_profile === payload.profile) return { success: true };
     await watchedFoldersApi?.stopRecompConfig(safeName);
     try {
       // Closing the watcher drains queued writes. Keep edits made while waiting.
       config = JSON.parse(fs.readFileSync(configFile, "utf8"));
-      if (normalizePlatform(config.platform) !== "x360recomp" || !Object.hasOwn(config.x360_recomp_profiles || {}, payload.profile) ||
+      if (normalizePlatform(integrationPlatform(config)) !== "x360recomp" || !Object.hasOwn(config.x360_recomp_profiles || {}, payload.profile) ||
           ["pending", "tsv-directory"].includes(config.x360_recomp_progress?.[payload.profile]?.format)) throw new Error("Unknown recomp profile");
+      if (config.x360_recomp_adapter === "evac") require("./utils/x360-recomp-evac").syncProfileLaunch(config, payload.profile);
+      else if (config.x360_recomp_profile_launch) require("./utils/x360-recomp-association").syncProfileLaunch(config, payload.profile);
       config.x360_recomp_profile = payload.profile;
       config.save_path = x360Recomp.progressPath(config);
       const progressState = x360Recomp.progressStatus(config);
@@ -39410,11 +40714,12 @@ function broadcastAchievementLockResult(context, reason) {
 function achievementActionOwner(event, configName) {
   const senderId = event.sender?.id;
   if (senderId === mainWindow?.webContents?.id) return { senderId, overlay: false };
-  if (senderId === overlayWindow?.webContents?.id && overlayInteractive && isOverlayControllable() &&
+  const controllerActive = overlayControllerRuntimeStateCache.controlModeActive === true && isOverlayControllerSupportEnabled();
+  if (senderId === overlayWindow?.webContents?.id && (overlayInteractive || controllerActive) && isOverlayControllable() &&
       String(configName || "") === String(selectedConfig || "")) {
     return { senderId, overlay: true, epoch: overlayAchievementActionEpoch };
   }
-  throw new Error("Achievement actions require the active interactive overlay or main window");
+  throw new Error("Achievement actions require the active overlay interaction, controller Control Mode or main window");
 }
 function validateAchievementActionOwner(event, configName, owner) {
   const current = achievementActionOwner(event, configName);
@@ -39429,14 +40734,86 @@ async function readLocalAchievementPresentation(configName) {
   if (!context) return null;
   if (context.platform === "ps4recomp") Object.assign(context.options, ps4Recomp.cacheOptions(context.config));
   if (context.platform === "ps3recomp") Object.assign(context.options, ps3Recomp.cacheOptions(context.config));
-  if (context.platform === "pcports") Object.assign(context.options, pcPorts.cacheOptions(context.config));
+  if (isPcPortConfig(context.config)) Object.assign(context.options, pcPorts.cacheOptions(context.config));
   const schemaFile = resolveAchievementsSchemaPath(context.config);
   if (!schemaFile) return null;
   const schema = JSON.parse(await fs.promises.readFile(schemaFile, "utf8"));
   const snapshot = await loadPreviousAchievements(context.safeName, context.platform, context.options);
+  const metadata = PlatinumEnrichment.readMetadata(context.config, schema);
   return { config: context.config, schemaRoot: path.dirname(schemaFile),
-    schema: PlatinumEnrichment.augmentSchema(context.config, schema), snapshot: PlatinumEnrichment.augmentSnapshot(context.config, snapshot) };
+    schema: PlatinumEnrichment.augmentSchema(context.config, schema, metadata),
+    snapshot: PlatinumEnrichment.augmentSnapshot(context.config, snapshot, { schema, metadata }) };
 }
+let deckyConfiguration = Promise.resolve();
+function configureDeckyBridge(enabled) {
+  const change = async () => {
+    if (deckyBridge) { await deckyBridge.stop(); deckyBridge = null; }
+    linuxDeckyNotifications?.dispose(); linuxDeckyNotifications = null;
+    if (!enabled || process.platform !== "linux") return;
+    const bridge = require("./utils/decky-bridge");
+    const contextFor = async params => {
+      if (isBootOnboardingGatePending() || global.bootOnboardingRequired) throw new Error("Complete first-run setup in Achievements");
+      const configName = params.configName || selectedConfig;
+      if (!configName) return { configName: null, context: null };
+      if (typeof configName !== "string" || sanitizeConfigName(configName) !== configName) throw new Error("Invalid config");
+      const context = await readLocalAchievementPresentation(configName);
+      if (!context) throw new Error("Config is no longer available");
+      return { configName, context };
+    };
+    deckyBridge = bridge.createBridge({ userDataDir: app.getPath("userData"), log: (event, data) => appLogger.info(event, data), handlers: {
+      "notifications:ready": params => getLinuxDeckyNotifications().heartbeat(params),
+      "notifications:poll": params => getLinuxDeckyNotifications().poll(params),
+      "notifications:ack": params => getLinuxDeckyNotifications().acknowledge(params),
+      snapshot: async params => {
+        const { configName, context } = await contextFor(params);
+        const rarity = context ? require("./utils/achievement-rarity").readAchievementPercentagesMap(path.join(context.schemaRoot, "achievementpercentages.json")).map : new Map();
+        return bridge.projectSnapshot({ context, configName, activeConfigName: selectedConfig, language: selectedLanguage || "english", query: params,
+          translate: (key, fallback) => tUi(key, {}, fallback),
+          labels: require("./utils/decky-thumbnails").uiLabels(tUi),
+          gameIcon: context ? (() => { try { return getDeckyThumbnail(resolveGameBarWidgetGameImagePath(context.config)); } catch { return ""; } })() : "",
+          resolveImage: (achievement, unlocked) => getDeckyThumbnail(resolveIconAbsolutePath(context.schemaRoot, unlocked ? achievement?.icon : achievement?.icon_gray || achievement?.icongray || achievement?.icon)),
+          playtime: context ? getPlaytimeInfo(configName) : {}, pins: context ? achievementPins.read(configName, context.config).ids : [], rarity });
+      },
+      pin: async params => {
+        const { configName, context } = await contextFor(params);
+        if (!context) throw new Error("Select a game in Achievements first");
+        const result = achievementPins.update(configName, context.config, { ids: params.ids, pinned: params.pinned, schema: context.schema, snapshot: context.snapshot });
+        publishAchievementPins(configName, result); return { ids: result.ids, revision: result.revision };
+      },
+      "open-app": async params => {
+        if (!params.configName && !params.achievementId) { showMainWindowForNavigation(); return { opened: true }; }
+        const { configName, context } = await contextFor(params);
+        if (params.achievementId && !context?.schema.some(row => String(row.name) === params.achievementId)) throw new Error("Unknown achievement");
+        if (!context) { showMainWindowForNavigation(); return { opened: true }; }
+        return { opened: requestAppNavigation({ configName, achievementId: params.achievementId }, { source: "decky", showWindow: true }) };
+      },
+      "open-overlay": async params => {
+        if (!getPlatformCapabilities().overlay) throw new Error(tUi("platform.overlayUnavailable", {}, "Overlay requires X11/XWayland."));
+        const { configName, context } = await contextFor(params);
+        if (!context || configName !== selectedConfig) throw new Error("The overlay requires the active config");
+        if (params.achievementId) {
+          if (!context.schema.some(row => String(row.name) === params.achievementId)) throw new Error("Unknown achievement");
+          return { opened: requestOverlayNotificationNavigation({ configName, achievementId: params.achievementId }, { source: "decky" }) };
+        }
+        if (!overlayWindow || overlayWindow.isDestroyed()) createOverlayWindow(configName); else setOverlayPresented(true);
+        return { opened: true };
+      },
+    } });
+    try { await deckyBridge.start(); } catch (error) { deckyBridge = null; appLogger.warn("decky:start-failed", { error: error.message }); throw error; }
+  };
+  deckyConfiguration = deckyConfiguration.catch(() => {}).then(change);
+  return deckyConfiguration;
+}
+ipcMain.handle("platform:decky", async (event, enabled) => {
+  if (process.platform !== "linux" || event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error("Invalid Decky settings sender");
+  if (enabled === undefined) return { enabled: readPrefsSafe().deckyIntegrationEnabled === true };
+  if (typeof enabled !== "boolean") throw new Error("Invalid Decky setting");
+  await configureDeckyBridge(enabled);
+  const preferences = updatePreferences({ deckyIntegrationEnabled: enabled });
+  return { enabled: preferences.deckyIntegrationEnabled === true };
+});
+if (process.platform === "linux") onLinuxWillQuit(() => deckyBridge?.stop());
+else app.once("will-quit", () => { void deckyBridge?.stop(); });
 ipcMain.handle("achievement-pins:set", async (event, payload = {}) => {
   try {
     if (event.senderFrame !== event.sender.mainFrame) throw new Error("Invalid achievement pins sender");
@@ -39465,6 +40842,25 @@ async function getDashboardPresentation(config) {
   return { metadata, artwork };
 }
 const gameDetailsService = require("./utils/game-presentation-service");
+const artworkDeletingConfigs = new Set();
+function artworkConfigLifecycle(file) {
+  const configFile = path.resolve(file), stamp = fs.statSync(configFile);
+  return { configFile, isCurrent: () => {
+    if (artworkDeletingConfigs.has(configFile)) return false;
+    try {
+      const current = fs.statSync(configFile);
+      return current.ino === stamp.ino && current.dev === stamp.dev && current.mtimeMs === stamp.mtimeMs && current.birthtimeMs === stamp.birthtimeMs;
+    } catch (error) {
+      if (["ENOENT", "ENOTDIR"].includes(error.code)) return false;
+      throw error;
+    }
+  } };
+}
+function unavailableArtwork(type = "cover") {
+  const types = type === "all" ? ["cover", "header", "hero"] : [type];
+  if (types.some(value => !["cover", "header", "hero"].includes(value))) throw new Error("Invalid artwork type");
+  return { ok: false, cancelled: true, code: "config-unavailable", results: types.map(type => ({ ok: false, type, code: "config-unavailable", cancelled: true, skipped: true })) };
+}
 function gameArtworkConfig(config) {
   const platform = normalizePlatform(config.platform) || "steam";
   const steamId = ["uplay", "ubisoft-official"].includes(platform) ? uplayToSteam.get(String(config.appid))?.steam_appid : "";
@@ -39479,7 +40875,8 @@ const gameArtworkService = require("./utils/game-artwork-service").configure({
     previewHeaderCache = null;
     if (result.type !== "hero") void refreshRecentTrayGames().catch(error => ipcLogger.warn("artwork:tray-refresh-failed", { error: error.message }));
     broadcastToAll("update-image", { appid: String(config.appid), platform: config.platform,
-      variant: result.type === "header" ? "landscape" : result.type === "cover" ? "portrait" : "hero", artworkType: result.type, artwork: true });
+      variant: result.type === "header" ? "landscape" : result.type === "cover" ? "portrait" : "hero", artworkType: result.type, artwork: true,
+      imagePlatform: integrationPlatform(config), image: { path: result.path } });
   },
 });
 const dashboardAssetService = require("./utils/game-presentation-assets").createAssetService({
@@ -39490,8 +40887,11 @@ const dashboardAssetService = require("./utils/game-presentation-assets").create
 function dashboardRequestContext(event, configName) {
   if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error("Invalid Dashboard sender");
   const context = resolveManualAchievementCacheContext(configName);
-  if (!context) throw new Error("Unknown Dashboard config");
-  return context;
+  if (!context) return null;
+  const file = resolveConfigJsonPath(configsDir, configName);
+  if (!file || artworkDeletingConfigs.has(path.resolve(file))) return null;
+  try { return { ...context, ...artworkConfigLifecycle(file) }; }
+  catch (error) { if (["ENOENT", "ENOTDIR"].includes(error.code)) return null; throw error; }
 }
 function gameArtworkRequestContext(event, payload = {}) {
   if (event.sender !== mainWindow?.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) throw new Error("Invalid artwork sender");
@@ -39505,37 +40905,46 @@ function gameArtworkRequestContext(event, payload = {}) {
       } catch {}
     }
   }
+  if (!name && payload.appid) return null;
   if (!name || /[\\/\u0000-\u001f]/.test(name)) throw new Error("Invalid artwork config");
   const file = resolveConfigJsonPath(configsDir, name);
-  if (!file) throw new Error("Unknown artwork config");
-  const config = gameArtworkConfig(JSON.parse(fs.readFileSync(file, "utf8")));
+  if (!file || artworkDeletingConfigs.has(path.resolve(file))) return null;
+  let config, lifecycle;
+  try { config = gameArtworkConfig(JSON.parse(fs.readFileSync(file, "utf8"))); lifecycle = artworkConfigLifecycle(file); }
+  catch (error) { if (["ENOENT", "ENOTDIR"].includes(error.code)) return null; throw error; }
   if ((payload.appid && String(config.appid) !== String(payload.appid)) ||
       (payload.platform && normalizePlatform(payload.platform) !== config.platform)) throw new Error("Artwork config identity changed");
-  return { config, userDataDir: app.getPath("userData") };
+  return { config, userDataDir: app.getPath("userData"), ...lifecycle };
 }
 ipcMain.handle("artwork:sources", (event, payload = {}) => {
   const context = gameArtworkRequestContext(event, payload);
   const type = payload.type || "all";
   if (!["cover", "header", "hero", "all"].includes(type)) throw new Error("Invalid artwork type");
+  if (!context) return { sources: [], cancelled: true, code: "config-unavailable" };
   return { sources: gameArtworkService.list(context.config, type), configName: payload.configName, appid: String(context.config.appid),
     platform: context.config.platform, title: context.config.displayName || context.config.name };
 });
 ipcMain.handle("artwork:download", async (event, payload = {}) => {
   const context = gameArtworkRequestContext(event, payload);
+  if (!context) return unavailableArtwork(payload.type);
   return gameArtworkService.ensure(context, { type: payload.type, source: payload.source || "automatic", manual: true });
 });
 ipcMain.handle("artwork:ensure", async (event, payload = {}) => {
   const context = gameArtworkRequestContext(event, payload);
+  if (!context) return unavailableArtwork(payload.type);
   return gameArtworkService.ensure(context, { type: payload.type || "cover" });
 });
 ipcMain.handle("dashboard:ensure-artwork", async (event, configName) => {
   const context = dashboardRequestContext(event, configName);
-  return dashboardAssetService.ensure({ config: context.config, userDataDir: app.getPath("userData") });
+  if (!context) return unavailableArtwork("all");
+  return dashboardAssetService.ensure({ ...context, userDataDir: app.getPath("userData") });
 });
 ipcMain.handle("dashboard:refresh-game-details", async (event, configName) => {
   const context = dashboardRequestContext(event, configName), userDataDir = app.getPath("userData");
+  if (!context) return unavailableArtwork("all");
   const result = await gameDetailsService.refresh({ config: context.config, userDataDir, force: true, reason: "manual" });
-  const presentation = await dashboardAssetService.ensure({ config: context.config, userDataDir, force: true });
+  if (!context.isCurrent()) return unavailableArtwork("all");
+  const presentation = await dashboardAssetService.ensure({ ...context, userDataDir, force: true });
   return { ...presentation, result: { ok: result.ok, code: result.code } };
 });
 ipcMain.handle("dashboard:artwork", async (event, configName) => {
@@ -39550,10 +40959,13 @@ ipcMain.handle("dashboard:game-details", async (event, configName) => {
   // syncs, save parsers, config generation or rarity requests.
   const context = await readLocalAchievementPresentation(configName);
   validateAchievementActionOwner(event, configName, owner);
-  return context ? { ...context, playtime: getPlaytimeInfo(configName), ...(await getDashboardPresentation(context.config)) } : null;
+  if (!context) return null;
+  let rarity = {};
+  try { rarity = Object.fromEntries(require("./utils/achievement-rarity").readAchievementPercentagesMap(path.join(context.schemaRoot, "achievementpercentages.json")).map); } catch {}
+  return { ...context, rarity, playtime: getPlaytimeInfo(configName), ...(await getDashboardPresentation(context.config)) };
 });
 require("./utils/achievement-media-ipc").registerAchievementMedia({
-  ipcMain, getMainWindow: () => mainWindow,
+  app, ipcMain, getMainWindow: () => mainWindow,
   owner: achievementActionOwner, validateOwner: validateAchievementActionOwner,
   getContext: readLocalAchievementPresentation,
   getConfigNames: async () => (await fs.promises.readdir(configsDir)).filter(file => /\.json$/i.test(file)).map(file => file.slice(0, -5)),
@@ -39676,6 +41088,8 @@ ipcMain.handle("achievement:manual-state", async (_event, payload = {}) => {
   }
   try {
     const owner = achievementActionOwner(_event, configName);
+    const manualEarnedTime = action === "mark-unlocked" && Object.hasOwn(payload, "earnedTime")
+      ? require("./utils/manual-achievement-time").validateTimestamp(payload.earnedTime) : undefined;
     const context = resolveManualAchievementCacheContext(configName);
     if (!context) {
       return { success: false, error: "config not found" };
@@ -39705,7 +41119,7 @@ ipcMain.handle("achievement:manual-state", async (_event, payload = {}) => {
         next[achievementName] = {
           ...existing,
           earned: true,
-          earned_time: Number(existing.earned_time || 0) || Date.now(),
+          earned_time: manualEarnedTime ?? (Number(existing.earned_time || 0) || Date.now()),
           manual: true,
         };
         updatedCount += 1;
@@ -39746,6 +41160,7 @@ ipcMain.handle("achievement:manual-state", async (_event, payload = {}) => {
       achievements: achievementNames.length > 1 ? achievementNames : undefined,
       updatedCount,
       action,
+      ...(manualEarnedTime !== undefined ? { earnedTime: manualEarnedTime } : {}),
       platform: context.platform,
       changed: changed !== false,
     });
@@ -39774,6 +41189,7 @@ ipcMain.handle("achievement:manual-state", async (_event, payload = {}) => {
     });
     return {
       success: false,
+      ...(error?.errorKey ? { errorKey: error.errorKey } : {}),
       error: error?.message || String(error),
     };
   }
@@ -40025,11 +41441,14 @@ const deferQuitForAchievementRecorder = require("./utils/achievement-recorder-qu
 
 let playtimeQuitDrainPending = false;
 app.on("before-quit", (event) => {
+  achievementGroupsService.stop();
+  require("./utils/exophase-presentation-client").stop();
   if (deferQuitForAchievementRecorder(event)) {
     isQuitting = true;
     pendingAchievementRecordQueue.clear("app-before-quit");
     pendingExternalReplay.clear("app-before-quit");
     pendingExternalReplayNotifications.clear();
+    linuxNotificationRecording.clear();
     return;
   }
   // Async writes must finish before the synchronous final session flush. Wait
@@ -40055,6 +41474,7 @@ app.on("before-quit", (event) => {
   stopActiveLumaPlayRegistryWatcher();
   gameBarWidgetBridge?.stop?.();
   gameBarWidgetBridge = null;
+  automaticBackupController?.stop();
   for (const worker of activeProfileBackupWorkers) {
     try {
       worker.terminate();
@@ -40068,6 +41488,7 @@ app.on("before-quit", (event) => {
   pendingAchievementRecordQueue.clear("app-before-quit");
   pendingExternalReplay.clear("app-before-quit");
   pendingExternalReplayNotifications.clear();
+  linuxNotificationRecording.clear();
   achievementRecorderController?.forceStop("app-before-quit");
   externalReplayController?.forceStop("app-before-quit");
   stopAutoSelectProcessPoller();

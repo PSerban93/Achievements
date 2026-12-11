@@ -6,6 +6,7 @@
     <title>SAN Notification</title>
     <script src="utils/san-preset-capabilities.js"></script>
     <script src="utils/trophy-mode.js"></script>
+    <script src="utils/san-custom-runtime-view.js"></script>
     <style>
       html,
       body {
@@ -24,6 +25,11 @@
         width: var(--san-layout-width);
         height: var(--san-layout-height);
         overflow: visible;
+      }
+      body[data-san-preparing] *,
+      body[data-san-preparing] *::before,
+      body[data-san-preparing] *::after {
+        animation-play-state: paused !important;
       }
       /* Keep authored viewport proportions relative to the layout, not Glow's
          larger paint window. Scope overrides to the presets that use them. */
@@ -128,9 +134,10 @@
         document.documentElement.style.setProperty(name, String(value));
       }
 
-      function loadCss(id, href) {
-        return new Promise((resolve) => {
+      function loadCss(id, href, strict = false) {
+        return new Promise((resolve, reject) => {
           if (!href) {
+            document.getElementById(id)?.remove();
             resolve();
             return;
           }
@@ -142,7 +149,7 @@
               return;
             }
             existing.onload = () => resolve();
-            existing.onerror = () => resolve();
+            existing.onerror = () => strict ? reject(new Error(`SAN stylesheet could not be loaded: ${id}`)) : resolve();
             existing.href = href;
             return;
           }
@@ -151,7 +158,7 @@
           link.rel = "stylesheet";
           link.href = href;
           link.onload = () => resolve();
-          link.onerror = () => resolve();
+          link.onerror = () => strict ? reject(new Error(`SAN stylesheet could not be loaded: ${id}`)) : resolve();
           document.head.appendChild(link);
         });
       }
@@ -421,7 +428,7 @@
           customisation.preset, customisation,
           { screenshotMode: isScreenshotSanMode(payload, customisation) },
         );
-        const strings = {
+        const strings = window.AchievementsSanCustomRuntime.textRows(payload, customisation, {
           unlockmsg: (customisation.usecustomtext && customisation.usegametitleunlockmsg) || customisation.usegametitle
             ? gameName
             : (customisation.usecustomtext && customisation.customtextunlockmsg) ||
@@ -438,12 +445,12 @@
             ? gameName
             : (customisation.usecustomtext && customisation.customtextdesc) ||
               payload?.description || "",
-        };
+        });
         const decorationPosition = getSanDecorationPosition(payload, customisation);
         const hiddenIconPosition = getSanHiddenIconPosition(payload, customisation);
         const textPercentPosition = getSanPercentPosition(payload, customisation);
         const percentText = shouldShowSanPercent(payload, customisation) && textPercentPosition > 0
-          ? ` (${percent.value.toFixed(1)}%)`
+          ? window.AchievementsSanCustomRuntime.percentage(payload, percent.value)
           : "";
 
         for (const row of rows) {
@@ -818,8 +825,9 @@
         setBadge(payload, customisation, percent);
       }
 
-      function notifyReady() {
+      function notifyReady(payload) {
         setVar("--bodyopacity", "1");
+        window.api?.notificationAnimationStarted?.(payload?.__notificationLifecycle?.token);
         setTimeout(() => {
           requestAnimationFrame(() => {
             requestAnimationFrame(() => {
@@ -841,10 +849,12 @@
         setBodyAttributes(payload, customisation);
         applyCustomFont(customisation);
         applySanVariables(payload, customisation);
+        return window.AchievementsSanCustomRuntime.apply(payload, customisation);
       };
 
       function renderNotificationPayload(payload) {
         const sequence = ++renderSequence;
+        window.AchievementsSanCustomRuntime.reset();
         const theme = payload?.sanTheme || {};
         const customisation = {
           ...(theme.customisation || {}),
@@ -852,11 +862,11 @@
         customisation.preset = String(customisation.preset || theme.preset || "default").toLowerCase();
 
         Promise.all([
-          loadCss("san-global-css", theme.runtime?.globalCssUrl),
-          loadCss("san-base-css", theme.runtime?.baseCssUrl),
-          loadCss("san-baseanim-css", theme.runtime?.baseAnimCssUrl),
-          loadCss("san-preset-css", theme.runtime?.presetCssUrl),
-        ]).then(() => {
+          loadCss("san-global-css", theme.runtime?.globalCssUrl, !!payload?.__notificationLifecycle),
+          loadCss("san-base-css", theme.runtime?.baseCssUrl, !!payload?.__notificationLifecycle),
+          loadCss("san-baseanim-css", theme.runtime?.baseAnimCssUrl, !!payload?.__notificationLifecycle),
+          loadCss("san-preset-css", theme.runtime?.presetCssUrl, !!payload?.__notificationLifecycle),
+        ]).then(async () => {
           if (sequence !== renderSequence) return;
           document
             .querySelectorAll("body > :not(script)")
@@ -865,7 +875,18 @@
           setBodyAttributes(payload, customisation);
           applyCustomFont(customisation);
           applySanVariables(payload, customisation);
-          notifyReady();
+          if (payload?.__notificationLifecycle?.token) {
+            document.body.setAttribute("data-san-preparing", "");
+            await window.__achievementsPrepareNotificationAssets?.([...document.images].map(image => image.src));
+            if (sequence !== renderSequence) return;
+          }
+          await window.AchievementsSanCustomRuntime.apply(payload, customisation);
+          if (sequence !== renderSequence) return;
+          document.body.removeAttribute("data-san-preparing");
+          notifyReady(payload);
+        }).catch((error) => {
+          if (sequence !== renderSequence) return;
+          window.api?.notificationRenderFailed?.(payload?.__notificationLifecycle?.token, error?.message || String(error));
         });
       }
 

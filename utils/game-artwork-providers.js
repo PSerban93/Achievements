@@ -1,4 +1,5 @@
 "use strict";
+const { integrationPlatform } = require("./config-platform-groups");
 
 const path = require("path");
 const identities = require("./game-presentation-sources"), metadata = require("./game-presentation-metadata");
@@ -22,7 +23,7 @@ const DEFINITIONS = [
 ];
 const cleanTitle = config => require("./game-cover-hero").normalizeGameCoverSearchTerm(config.displayName || config.name || "");
 function list(config, type = "all") {
-  const platform = String(config.platform || "").toLowerCase(), steam = identities.steamId(config);
+  const platform = integrationPlatform(config), steam = identities.steamId(config);
   const saved = metadata.read({ config }), savedArtwork = saved?.artwork || {};
   const eligible = id => {
     if (id === "metadata") return type === "all" ? storage.TYPES.some(kind => savedArtwork[kind]) : !!savedArtwork[type];
@@ -122,7 +123,7 @@ function createProviders(options = {}) {
       const urls = [];
       for (const release of identities.gamesDbSources(config)) {
         try {
-          const resolved = String(config.platform).toLowerCase() === "xlivelessness"
+          const resolved = integrationPlatform(config) === "xlivelessness"
             ? await once("gfwl-release", () => require("./game-presentation-gfwl").resolveGfwlRelease(config, release.id, json, { nativeOnly: true }))
             : { id: release.id, payload: await json(`https://gamesdb.gog.com/platforms/${release.platform}/external_releases/${encodeURIComponent(release.id)}`) };
           if (!resolved) continue;
@@ -131,7 +132,7 @@ function createProviders(options = {}) {
           urls.push(...(type === "header" ? [parsed?.artwork?.hero].filter(Boolean) : artwork(parsed)));
         } catch {}
       }
-      if (["uplay", "ubisoft-official"].includes(String(config.platform).toLowerCase())) {
+      if (["uplay", "ubisoft-official"].includes(integrationPlatform(config))) {
         // These are lazy candidates: only resolve the next identity if the
         // preceding release had no artwork or its image could not be loaded.
         // All requests stay in GamesDB; config/achievement identities stay native.

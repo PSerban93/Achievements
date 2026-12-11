@@ -28,6 +28,7 @@ function describe(error, stage) {
 // Preparation must finish before an execution job is submitted to the same
 // queue. Waiting for it from inside that job would deadlock the queue.
 function createRuntimePreparer(deps) {
+  const executableName = deps.executableName || "generate_emu_config.exe";
   const cache = new Map();
   const inflight = new Map();
   const completed = new Set();
@@ -127,7 +128,7 @@ function createRuntimePreparer(deps) {
     validateJournal(journal, runtime);
     const state = await readJson(path.join(runtime, ".seed-state.json"));
     const committed = state?.transaction === journal.id &&
-      await exists(path.join(runtime, "generate_emu_config.exe"));
+      await exists(path.join(runtime, executableName));
     if (committed) deps.validate(runtime);
     if (!committed && !(await exists(runtime)) && await exists(journal.previous)) {
       await io("recover-previous", () => fsp.rename(journal.previous, runtime), options);
@@ -167,7 +168,7 @@ function createRuntimePreparer(deps) {
       await io("create-tools-directory", () => fsp.mkdir(parent, { recursive: true }), options);
       const recovered = await recover(runtime, journalPath, options, warnings);
       const state = await readJson(path.join(runtime, ".seed-state.json"));
-      const hadExecutable = await exists(path.join(runtime, "generate_emu_config.exe"));
+      const hadExecutable = await exists(path.join(runtime, executableName));
       const needsExtract = !hadExecutable || state?.archiveHash !== hash;
       if (!needsExtract) {
         deps.validate(runtime);

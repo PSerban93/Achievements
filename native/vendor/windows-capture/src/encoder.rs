@@ -754,7 +754,7 @@ impl VideoEncoder {
         self.pending_video_samples.fetch_add(1, Ordering::Relaxed);
         if let Err(error) = self.frame_sender.send(Some((source, timestamp))) {
             self.pending_video_samples
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| Some(value.saturating_sub(1)))
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| Some(value.saturating_sub(1)))
                 .ok();
             return Err(error.into());
         }
@@ -770,7 +770,7 @@ impl VideoEncoder {
         self.pending_audio_samples.fetch_add(1, Ordering::Relaxed);
         if let Err(error) = self.audio_sender.send(Some((source, timestamp))) {
             self.pending_audio_samples
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| Some(value.saturating_sub(1)))
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| Some(value.saturating_sub(1)))
                 .ok();
             return Err(error.into());
         }
@@ -881,7 +881,7 @@ impl VideoEncoder {
                             match value {
                                 Ok(Some((source, timestamp))) => {
                                     pending_audio_samples
-                                        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                                        .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
                                             Some(value.saturating_sub(1))
                                         })
                                         .ok();
@@ -924,7 +924,7 @@ impl VideoEncoder {
                         match value {
                             Ok(Some((source, timestamp))) => {
                                 pending_video_samples
-                                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
                                         Some(value.saturating_sub(1))
                                     })
                                     .ok();

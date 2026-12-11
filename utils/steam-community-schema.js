@@ -28,12 +28,15 @@ function parseSteamCommunityTitle(html, appid) {
 
 function parseSteamCommunitySchema(html, appid) {
   const queries = readQueries(html);
-  const schema = findQuery(queries, appid, "schema");
+  const selected = ["schema_v2", "schema"].map(kind => ({ kind, value: findQuery(queries, appid, kind) }))
+    .find(({ value }) => String(value?.appid) === String(appid) && Array.isArray(value.groups));
+  const schema = selected?.value;
   if (String(schema?.appid) !== String(appid) || !Array.isArray(schema.groups)) {
     throw new Error("SteamCommunity returned no schema for the requested AppID");
   }
   const percentages = findQuery(queries, appid, "globalpercentages")?.percentages || {};
   const rows = [], seen = new Set();
+  if (schema.groups.length > 500) throw new Error("SteamCommunity returned too many achievement groups");
   for (const group of schema.groups) {
     if (!Array.isArray(group?.achievements)) throw new Error("SteamCommunity returned an invalid achievement group");
     for (const entry of group.achievements) {
@@ -50,6 +53,7 @@ function parseSteamCommunitySchema(html, appid) {
         hidden: entry.hidden ? 1 : 0, iconUrl: text(entry.icon_achieved), iconGrayUrl: text(entry.icon_unachieved), rarityPercent });
     }
   }
+  if (rows.length > 50000) throw new Error("SteamCommunity returned too many achievements");
   return { rows, title: titleFromQueries(queries, appid), language: text(schema.language),
     schemaHash: schema.schema_hash, schemaVersion: schema.schema_version,
     // HTTP 200 + [] is also returned for nonexistent AppIDs. It is not absence proof.

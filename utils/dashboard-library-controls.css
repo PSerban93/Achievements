@@ -1,0 +1,40 @@
+#dashboardHeader { grid-template-areas: ". stats close" "toolbar toolbar toolbar" "library library library"; }
+#dashboardPanel:is([data-presentation-layout="ps5-home"],[data-presentation-layout="ps5-cinematic"]):not(.has-game-page) #dashboardHeader { grid-template-areas:"stats close" "toolbar toolbar" "library library"; }
+.dashboard-library-bar { grid-area:library; display:flex; align-items:center; gap:12px; min-width:0; padding-bottom:8px; }
+#dashboardViewModeLabel { display:none; }
+#dashboardLibraryEmpty { color:var(--app-muted); padding:18px; margin:0; }
+#dashboardViewMode { min-width:0; max-width:none; }
+#dashboardViewMode > summary { display:none; }
+#dashboardViewMode:not([open]) #dashboardViewOptions,#dashboardViewOptions { display:flex; position:static; flex-direction:row; flex-wrap:wrap; gap:6px; min-width:0; max-width:none; padding:0; background:transparent; border:0; box-shadow:none; }
+#dashboardViewOptions button { width:auto; min-height:32px; padding:6px 10px; font-size:12px; gap:6px; }
+#dashboardViewOptions [data-view="all"] { margin:0; border-width:1px; }
+#dashboardViewOptions .dashboard-view-check { display:none; }
+#dashboardBody.dashboard-collections-only-home #dashboardLibraryEmpty { display:none; }
+#dashboardPanel.dashboard-collections-only-home[data-presentation-layout] .dashboard-console-library { margin-top:0; }
+#dashboardPanel.dashboard-collections-only-home[data-presentation-layout] #dashboardCollectionCards { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(180px,100%),1fr)); gap:16px; overflow:visible; }
+#dashboardPanel.dashboard-collections-only-home[data-card-layout="landscape"] #dashboardCollectionCards { grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr)); }
+#dashboardPanel.dashboard-collections-only-home #dashboardCollectionCards .dashboard-collection-card { width:auto; flex:none; }
+#dashboardPanel.dashboard-collections-only-home .dashboard-collection-card-art { aspect-ratio:2 / 3; }
+#dashboardPanel.dashboard-collections-only-home[data-card-layout="landscape"] .dashboard-collection-card-art { aspect-ratio:460 / 215; }
+#dashboardPanel.dashboard-collections-only-home .dashboard-context-backdrop { visibility:hidden; }
+#dashboardCollectionsHome .dashboard-collections-home-header { flex-wrap:nowrap; min-width:0; }
+#dashboardPanel[data-presentation-layout^="ps5-"] .dashboard-collections-home-header { padding-block:6px; }
+#dashboardPanel[data-presentation-layout^="ps5-"] #dashboardCollectionCards { padding:6px; }
+#dashboardCollectionsHomeTitle { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#dashboardCollectionsHome .dashboard-collection-breadcrumb { flex:1 1 auto; min-width:0; margin:0; }
+#dashboardCollectionsHome .dashboard-collection-breadcrumb strong { font-size:16px; }
+#dashboardCollectionsHome .dashboard-collection-header-actions { flex:0 0 auto; flex-wrap:nowrap; }
+#dashboardCollectionsHome .dashboard-collection-header-actions button { min-width:0; white-space:nowrap; }
+#dashboardCollectionsHome .dashboard-collection-header-actions .dashboard-action-label { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+#dashboardCollectionsHome .dashboard-collection-header-actions button:focus-visible { outline:2px solid var(--app-accent-2); outline-offset:3px; }
+@media(max-width:650px) {
+  #dashboardCollectionsHome .dashboard-collection-header-actions { flex-shrink:1; }
+}
+@media(max-width:900px) {
+  #dashboardViewMode > summary { display:flex; }
+  #dashboardViewMode:not([open]) #dashboardViewOptions { display:none; }
+  #dashboardViewOptions { position:absolute; top:calc(100% + 6px); left:0; flex-direction:column; min-width:210px; padding:8px; border:1px solid var(--app-border-subtle); background:var(--app-panel-bg); box-shadow:var(--app-shadow-menu); }
+  #dashboardViewOptions button { width:100%; }
+  #dashboardViewMode { flex:1 1 160px; }
+  .dashboard-library-bar { flex-wrap:wrap; gap:8px; }
+}

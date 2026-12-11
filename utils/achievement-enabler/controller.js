@@ -5,10 +5,11 @@ const crypto = require("crypto");
 const { createEnablerStore, RELEASES_URL, ISSUES_URL } = require("./store");
 const { isTerminalStatus } = require("./completion");
 
-function createEnablerController({ app, ipcMain, dialog, shell, utilityProcess, getParent, getPreferences, getThemes, logger, storeOptions = {} }) {
+function createEnablerController({ app, ipcMain, dialog, shell, clipboard, utilityProcess, getParent, getPreferences, getThemes, logger, storeOptions = {} }) {
   let window = null, worker = null, gameFolder = "", preparing = null;
   let run = { status: "idle", runId: "", exitCode: null, activeProcesses: 0 };
   let transcript = "", outputSequence = 0, disposed = false, operation = false;
+  let adapterCheck = null;
   const ownedWorkers = new Set();
   const feature = path.join(app.getAppPath(), "utils", "achievement-enabler");
   const nativeFeature = app.getAppPath().endsWith(".asar")
@@ -16,7 +17,7 @@ function createEnablerController({ app, ipcMain, dialog, shell, utilityProcess, 
   const store = createEnablerStore({ userData: app.getPath("userData"), logger, ...storeOptions,
     onProgress: progress => send("download", progress) });
   const active = () => ["preparing", "running", "auxiliary"].includes(run.status);
-  function snapshot() { return { ...store.snapshot(), run: { ...run }, gameFolder, operation, supported: process.platform === "win32" && process.arch === "x64" }; }
+  function snapshot() { return { ...store.snapshot(), run: { ...run }, gameFolder, adapterCheck, operation, supported: process.platform === "win32" && process.arch === "x64" }; }
   function send(type, payload) {
     if (window && !window.isDestroyed()) window.webContents.send("achievement-enabler:event", { type, payload });
   }
@@ -30,6 +31,21 @@ function createEnablerController({ app, ipcMain, dialog, shell, utilityProcess, 
     publish();
   }
   function requireIdle() { if (active() || store.snapshot().downloading) throw new Error("An operation is already running."); }
+  function logAdapterCheck(reason) {
+    const details = { reason, gameFolder, status: adapterCheck.status, scope: adapterCheck.scope || "",
+      ambiguous: adapterCheck.ambiguous === true, detection: adapterCheck.detection || null,
+      adapters: (adapterCheck.adapters || []).map(adapter => adapter.id), missing: adapterCheck.missing || [],
+      accountStatus: adapterCheck.account?.status || "", accountRequired: adapterCheck.account?.required === true };
+    if (adapterCheck.status === "failed") logger?.warn("enabler:adapter-check-failed", { ...details, error: adapterCheck.error || "" });
+    else logger?.info("enabler:adapters-checked", details);
+  }
+  async function refreshAdapters(reason) {
+    adapterCheck = { ready: false, status: "checking", adapters: [], missing: [] }; publish();
+    try { adapterCheck = await store.checkAdapters(gameFolder); }
+    catch (error) { adapterCheck = { ready: false, status: "failed", adapters: [], missing: [], error: error.message }; }
+    logAdapterCheck(reason);
+    publish();
+  }
   async function start() {
     requireIdle();
     if (!snapshot().supported) throw new Error("Achievement Enabler requires Windows x64.");
@@ -42,6 +58,8 @@ function createEnablerController({ app, ipcMain, dialog, shell, utilityProcess, 
     try {
       const prepared = await store.prepareGame(gameFolder, pending.signal);
       pending.signal.throwIfAborted();
+      adapterCheck = prepared.adapterCheck;
+      logAdapterCheck("start");
       stage = "starting-worker";
       const child = utilityProcess.fork(path.join(nativeFeature, "worker.js"), [], {
         serviceName: "Achievement Enabler", stdio: "pipe",
@@ -114,6 +132,14 @@ function createEnablerController({ app, ipcMain, dialog, shell, utilityProcess, 
         runId: run.runId, stage, folder: gameFolder, code: error.code || "", syscall: error.syscall || "",
         path: error.path || "", dest: error.dest || "", error: error.message,
       });
+      if (!pending.signal.aborted && error.code === "ENABLER_ADAPTERS_NOT_READY") {
+        adapterCheck = error.adapterCheck;
+        logAdapterCheck("start-blocked");
+        logger?.warn("enabler:start-blocked-adapters", { folder: gameFolder, status: adapterCheck.status,
+          adapters: adapterCheck.adapters.map(adapter => adapter.id), missing: adapterCheck.missing, error: adapterCheck.error || "" });
+        updateRun({ status: "attention", error: "", resultReason: adapterCheck.status === "account-required" ? "credentials" : "adapter" });
+        return snapshot();
+      }
       updateRun({ status: pending.signal.aborted ? "stopped" : "failed", error: pending.signal.aborted ? "" : error.message });
       if (pending.signal.aborted) return snapshot();
       throw error;
@@ -124,28 +150,45 @@ function createEnablerController({ app, ipcMain, dialog, shell, utilityProcess, 
     switch (action) {
       case "bootstrap": {
         await store.recover();
+        if (!active() && !store.snapshot().downloading && !operation) await refreshAdapters("bootstrap");
         const prefs = getPreferences() || {};
         return { state: snapshot(), transcript, outputSequence, preferences: { uiLanguage: prefs.uiLanguage || "english", appTheme: prefs.appTheme || "dracula" }, themes: getThemes?.()?.themes || [] };
       }
       case "state": return snapshot();
-      case "check": requireIdle(); await store.check(true); publish(); return snapshot();
+      case "copy-output":
+        if (payload.runId !== run.runId || typeof payload.text !== "string" || !payload.text.length || payload.text.length > 1024 * 1024) throw new Error("Invalid terminal output.");
+        clipboard.writeText(payload.text);
+        return true;
+      case "check": requireIdle(); await store.check(true); await refreshAdapters("check-update"); return snapshot();
+      case "check-adapters": requireIdle(); await refreshAdapters("manual"); return snapshot();
       case "download": requireIdle(); {
         const promise = store.install(); publish();
         try { await promise; }
         catch (error) { if (error.name !== "AbortError") throw error; }
-        finally { publish(); }
+        finally { await refreshAdapters("install"); }
         return snapshot();
       }
-      case "acknowledge": requireIdle(); await store.acknowledge(payload.checked !== false); publish(); return snapshot();
       case "choose-game": {
         requireIdle();
         const result = await dialog.showOpenDialog(window, { properties: ["openDirectory"], defaultPath: gameFolder || undefined });
         if (!result.canceled && result.filePaths[0]) gameFolder = result.filePaths[0];
+        await refreshAdapters(result.canceled ? "selection-canceled" : "game-selected");
         publish(); return snapshot();
+      }
+      case "clear-game": {
+        requireIdle();
+        gameFolder = "";
+        await refreshAdapters("game-cleared");
+        return snapshot();
       }
       case "open-folder": {
         const folder = store.snapshot().folder;
         if (!folder) throw new Error("Download Achievement Enabler first.");
+        const error = await shell.openPath(folder); if (error) throw new Error(error); return true;
+      }
+      case "open-account-folder": {
+        requireIdle();
+        const folder = await store.accountFolder(gameFolder);
         const error = await shell.openPath(folder); if (error) throw new Error(error); return true;
       }
       case "instructions": await shell.openExternal(RELEASES_URL); return true;
@@ -165,7 +208,7 @@ function createEnablerController({ app, ipcMain, dialog, shell, utilityProcess, 
     }
   }
   async function command(action, payload) {
-    if (!["check", "download", "acknowledge", "choose-game", "start"].includes(action)) return executeCommand(action, payload);
+    if (!["check", "check-adapters", "download", "choose-game", "clear-game", "start"].includes(action)) return executeCommand(action, payload);
     if (operation) throw new Error("An operation is already running.");
     requireIdle(); operation = true; publish();
     try { await executeCommand(action, payload); }

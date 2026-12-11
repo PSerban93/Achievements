@@ -8,6 +8,7 @@ const { writeJsonAtomicSync } = require("./atomic-json-store");
 const { sanitizeConfigName } = require("./config-name");
 const { schemaHasNativePlatinum } = require("./platinum-summary");
 const trophies = require("./ps3-recomp-trophies");
+const launcherInstallation = require("./recomp-launcher-installation");
 const SET_ID = /^NPWR\d{5}_\d{2}$/;
 const key = (p) => process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p);
 function samePath(a, b) { return !!a && !!b && key(a) === key(b); }
@@ -70,7 +71,27 @@ function gameRootFor(file) {
 function detectGames(root, options = {}) {
   root = path.resolve(root);
   if (options.isBlocked?.(root)) return [];
-  const launch = launchContract(root), candidates = new Set(), settings = [];
+  const legacyLaunch = launchContract(root);
+  if (!legacyLaunch && !options.launcherContext) {
+    const declared = launcherInstallation.read(root, options);
+    const contexts = declared.contexts.filter(context => launcherInstallation.gameDirectories(context, options)
+      .some(dir => regular(path.join(dir, "PARAM.SFO")) && fs.existsSync(path.join(dir, "TROPDIR"))));
+    if (contexts.length) {
+      const games = contexts.flatMap(launcherContext => detectGames(root, { ...options, launcherContext }));
+      const identities = games.map(game => game.appid);
+      if (new Set(identities).size !== identities.length) throw new Error("Multiple declared PS3 sources for one trophy set");
+      return games;
+    }
+  }
+  const context = options.launcherContext;
+  const launch = legacyLaunch || (context ? { file: context.files[0], executable: context.executable,
+    cwd: context.cwd, arguments: context.args, env: context.env, fromRecompLauncher: true,
+    selector: launcherInstallation.processSelector(context),
+    requiresEnvironment: Object.keys(context.env).length > 0 || context.launchComplete === false } : null);
+  const candidates = new Set(), settings = context ? [...context.files] : [];
+  if (context) for (const dir of launcherInstallation.gameDirectories(context, options)) {
+    if (regular(path.join(dir, "PARAM.SFO")) && fs.existsSync(path.join(dir, "TROPDIR"))) candidates.add(dir);
+  }
   for (const file of launch?.arguments || []) {
     if (/\.(?:elf|bin)$/i.test(file)) { const candidate = gameRootFor(file); if (candidate) candidates.add(candidate); }
   }
@@ -96,6 +117,7 @@ function detectGames(root, options = {}) {
   const gameRoot = [...candidates][0];
   if (options.isBlocked?.(gameRoot)) return [];
   const identity = readSfo(path.join(gameRoot, "PARAM.SFO"));
+  if (context && !launcherInstallation.acceptsIdentity(context, identity.TITLE_ID)) throw new Error("RecompLauncher PS3 identity differs from PARAM.SFO");
   const trophyRoot = path.join(gameRoot, "TROPDIR");
   const sets = fs.readdirSync(trophyRoot, { withFileTypes: true }).filter((e) => e.isDirectory() && SET_ID.test(e.name))
     .map((e) => ({ id: e.name, file: path.join(trophyRoot, e.name, "TROPHY.TRP") }))
@@ -105,14 +127,27 @@ function detectGames(root, options = {}) {
   const counts = new Map();
   for (const set of sets) counts.set(set.id.slice(0, 9), (counts.get(set.id.slice(0, 9)) || 0) + 1);
   const cwd = launch?.cwd || root;
-  const dataRoot = launch?.env.PS3_GAMEDATA_ROOT || process.env.PS3_GAMEDATA_ROOT;
+  if (context && context.paths.data.length > 1) throw new Error("Multiple declared PS3 data directories");
+  const dataRoot = launch?.env.PS3_GAMEDATA_ROOT || context?.paths.data[0] || process.env.PS3_GAMEDATA_ROOT;
   const storage = path.resolve(cwd, dataRoot || "gamedata");
-  return sets.filter((set) => counts.get(set.id.slice(0, 9)) === 1).map((set) => ({
-    appid: set.id, title: identity.TITLE || identity.TITLE_ID, titleId: identity.TITLE_ID,
-    installRoot: root, gameRoot, trophyFile: set.file, platform: "ps3recomp", launch,
-    settingsFiles: [...settings, ...(launch ? [launch.file] : [])],
-    progressFile: path.join(storage, "trophies", `${set.id.slice(0, 9)}.json`),
-  })).filter((game) => !options.isBlocked?.(game.progressFile));
+  if (options.isBlocked?.(storage) || context && !launcherInstallation.allowed(storage, options)) return [];
+  return sets.filter((set) => counts.get(set.id.slice(0, 9)) === 1).map((set) => {
+    let progressFile = path.join(storage, "trophies", `${set.id.slice(0, 9)}.json`);
+    if (context && !runtimeEvidence) {
+      const declared = context.saves.filter(file => path.basename(file).toUpperCase() === `${set.id.slice(0, 9)}.JSON`);
+      if (declared.length > 1) throw new Error("Multiple declared JSON sources for one PS3 trophy set");
+      if (declared.length) progressFile = declared[0];
+      else if (!readSnapshot(progressFile).valid) return null;
+      // SFO/TRP proves the title, not a particular runtime's persistence.
+      // Without a declared JSON file or a valid observed snapshot, another
+      // PS3 implementation may use a completely unsupported native format.
+    }
+    return {
+      appid: set.id, title: identity.TITLE || identity.TITLE_ID, titleId: identity.TITLE_ID,
+      installRoot: root, gameRoot, trophyFile: set.file, platform: "ps3recomp", launch,
+      settingsFiles: [...settings, ...(launch ? [launch.file] : [])], progressFile,
+    };
+  }).filter((game) => game && !options.isBlocked?.(game.progressFile));
 }
 async function discoverGames(root, options = {}) {
   const queue = [{ directory: path.resolve(root), depth: 0 }], games = [], errors = [];
@@ -200,6 +235,7 @@ function progressConfig(game, previous = {}) {
   const savePath = previous.save_path && original && !samePath(previous.save_path, original)
     ? previous.save_path : game.progressFile;
   const config = { save_path: savePath, ps3_recomp_game_root: game.gameRoot, ps3_recomp_title_id: game.titleId,
+    ...(game.launch?.fromRecompLauncher && (!previous.ps3_recomp_install_root || previous.recomp_launcher_selector) ? { recomp_launcher_selector: game.launch.selector } : {}),
     ps3_recomp_progress_file: game.progressFile, ps3_recomp_trophy_file: game.trophyFile,
     ps3_recomp_settings_files: game.settingsFiles, ps3_recomp_launch: game.launch };
   if (previous.ps3_recomp_install_root && progressPath(previous) && !samePath(progressPath(previous), savePath)) {
@@ -249,12 +285,14 @@ async function generateConfigImpl(game, configsDir, options = {}) {
   if (!existing) { const base = name; let suffix = 2; while (regular(path.join(configsDir, `${name}.json`))) name = `${base} [${suffix++}]`; }
   const config = { ...previous, name, displayName: meta.title || game.title, appid: game.appid, platform: "ps3recomp",
     config_path: schemaDir, native_platinum: schemaHasNativePlatinum(entries),
-    ps3_recomp_install_root: game.installRoot, ...progressConfig(game, previous), executable: previous.executable || game.launch?.executable || "",
+    ps3_recomp_install_root: game.installRoot, ...progressConfig(game, previous), executable: previous.executable || (!game.launch?.requiresEnvironment ? game.launch?.executable : "") || "",
     process_name: previous.process_name || (game.launch?.executable ? path.basename(game.launch.executable) : ""),
-    arguments: previous.arguments || "", language: previous.language || "english" };
-  if (!existing) await require("./game-executable-finder").autoFindExecutable(config);
+    arguments: previous.arguments ?? (game.launch?.fromRecompLauncher && !game.launch.requiresEnvironment ? launcherInstallation.quoteArguments(game.launch.arguments) : ""),
+    ...(game.launch?.fromRecompLauncher && !existing ? { working_directory: game.launch.cwd } : {}), language: previous.language || "english" };
+  if (!existing && !game.launch?.fromRecompLauncher) await require("./game-executable-finder").autoFindExecutable(config);
   cancel(); options.onProgress?.({ phase: "finalizingConfig", percent: 90, appid: game.appid, itemName: game.title });
   const configUpdated = changedWrite(path.join(configsDir, `${name}.json`), config);
+  require("./achievement-groups").notifyGenerated(path.join(configsDir, `${name}.json`), { created: !existing, regenerated: schemaUpdated, bootMode: options.bootMode });
   return { ...config, config, schemaDir, created: !existing, schemaUpdated, configUpdated };
 }
 module.exports = { detectGames, discoverGames, generateConfig, launchContract, readSfo, validSchema, schemaNames, matchesProcess, gameFromConfig,

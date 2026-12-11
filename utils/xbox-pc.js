@@ -1395,7 +1395,7 @@ function indexExistingXboxConfigs(configsDir) {
     try {
       const filePath = path.join(configsDir, file);
       const config = JSON.parse(fs.readFileSync(filePath, "utf8"));
-      if (String(config?.platform || "").toLowerCase() !== XBOX_PC_PLATFORM) {
+      if (String(config?.platform || "").toLowerCase() !== XBOX_PC_PLATFORM || require("./fh2-achievements").isConfig(config)) {
         continue;
       }
       const titleId = normalizeTitleId(config?.xbox_title_id || config?.appid);
@@ -1528,6 +1528,8 @@ async function importXboxPcLibrary(configsDir, options = {}) {
       }
       const schemaDir = path.join(schemaRoot, sanitizeSegment(titleId));
       const stateDir = path.join(stateRoot, sanitizeSegment(titleId));
+      let previousSchema = null;
+      try { previousSchema = JSON.parse(await fsp.readFile(path.join(schemaDir, "achievements.json"), "utf8")); } catch {}
       const { schema, snapshot } = await writeXboxPcSchema(
         schemaDir,
         titleId,
@@ -1625,6 +1627,8 @@ async function importXboxPcLibrary(configsDir, options = {}) {
         process_name: local.processName || previous.process_name || "",
       };
       await fsp.writeFile(filePath, JSON.stringify(config, null, 2), "utf8");
+      require("./achievement-groups").notifyGenerated(filePath, { created: !previousEntry,
+        regenerated: options.force === true || JSON.stringify(previousSchema) !== JSON.stringify(schema), bootMode: options.bootMode });
       if (previousEntry) result.updated += 1;
       else result.created += 1;
       result.imported.push({
@@ -1658,6 +1662,11 @@ async function importXboxPcLibrary(configsDir, options = {}) {
 }
 
 async function syncXboxPcAchievements(config = {}, options = {}) {
+  if (require("./fh2-achievements").isConfig(config)) {
+    const parsed = require("./fh2-achievements").loadConfigSnapshot(config);
+    if (!parsed.valid) throw new Error(parsed.error || "FH2 local state is unavailable");
+    return { snapshot: parsed.snapshot, total: Object.keys(parsed.snapshot).length, provider: "fh2-achievements" };
+  }
   const xuid = normalizeXuid(options.xuid || config.xbox_xuid);
   const titleId = normalizeTitleId(
     options.titleId || config.xbox_title_id || config.appid,

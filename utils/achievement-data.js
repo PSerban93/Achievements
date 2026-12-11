@@ -1,5 +1,7 @@
+const { integrationPlatform } = require("./config-platform-groups");
 const fs = require("fs");
 const path = require("path");
+const { canonicalPath } = require("./posix-path-identity");
 const ini = require("ini");
 const CRC32 = require("crc-32");
 const { createUplayNameResolver, alignUplaySnapshot, mergeUplaySnapshotEntries } = require("./uplay-achievement-identity");
@@ -20,6 +22,7 @@ const {
   listAllXLiveLessNessStateFiles,
   readXLiveLessNessSnapshot,
 } = require("./xlivelessness");
+const xliveSteamworks = require("./xlive-steamworks");
 
 function parseIniWithEncoding(filePath) {
   try {
@@ -481,10 +484,7 @@ function resolveConfigSchemaPath(meta, fallbackConfigPath = null) {
     meta?.appid != null && String(meta.appid).trim().length
       ? String(meta.appid).trim()
       : "";
-  const normalizedPlatform = (meta?.platform || "")
-    .toString()
-    .trim()
-    .toLowerCase();
+  const normalizedPlatform = integrationPlatform(meta);
   const baseCandidates = [];
   if (typeof meta?.config_path === "string" && meta.config_path.length) {
     baseCandidates.push(meta.config_path);
@@ -999,16 +999,83 @@ function looksLikeSaveJson(json) {
 // Keep the same source order for selection, boot seeding and live reads. A
 // definition-only JSON is never a save. An unreadable/partial save retains its
 // priority so a temporary write cannot switch monitoring to another source.
+function getSaveSourceDirectories(saveBase, appid) {
+  const id = String(appid ?? "").trim();
+  return [
+    ...(id ? [path.join(saveBase, "steam_settings", id), path.join(saveBase, id),
+      path.join(saveBase, "remote", id)] : []),
+    saveBase,
+  ];
+}
+
+// Validate ownership only. Missing/empty files remain eligible for the existing
+// watcher and parser flows. Other providers keep their own source rules.
+function inspectLocalAchievementSource(config, filePath, { directory = false } = {}) {
+  const platform = integrationPlatform(config) || "steam";
+  const provider = String(config?.achievement_source?.provider || config?.achievement_provider || "").trim().toLowerCase();
+  const emu = String(config?.emu || "").trim().toLowerCase();
+  const applies = !!config && ["steam", "uplay"].includes(platform) && emu !== "lumaplay" &&
+    provider !== "ff7-achievement-dat" && !config?.ff7_achievement_file;
+  if (!applies) return { applies: false, allowed: true };
+  const savePath = String(config?.save_path || "").trim();
+  const source = String(filePath || "").trim();
+  const result = { applies: true, allowed: false, savePath, filePath: source, reason: "outside-configured-source" };
+  if (!savePath || !source) return { ...result, reason: "source-not-configured" };
+  const key = value => process.platform === "win32" ? path.resolve(value).toLowerCase() : path.resolve(value);
+  const same = (a, b) => {
+    if (key(a) === key(b)) return true;
+    const left = canonicalPath(a), right = canonicalPath(b);
+    return !!left && !!right && key(left) === key(right);
+  };
+  const accept = () => ({ ...result, allowed: true, reason: "configured-source" });
+  const runeFile = String(config?.rune_uplay_achievements_file || "").trim();
+  if (platform === "uplay" && runeFile) {
+    return (same(source, runeFile) || directory && same(source, path.dirname(runeFile))) ? accept() : result;
+  }
+  const stateNames = new Set(["achievements.json", "achievements.ini", "user_stats.ini", "stats.ini", "stats.bin", "achievements.cfg"]);
+  if (stateNames.has(path.basename(savePath).toLowerCase())) {
+    return (same(source, savePath) || directory && same(source, path.dirname(savePath))) ? accept() : result;
+  }
+  const appid = String(config?.appid ?? "").trim();
+  const tenoke = emu === "tenoke" || config?.__tenoke === true || config?.tenokeLinked === true;
+  const outside = relative => relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative);
+  const aliasesPossible = outside(path.relative(key(savePath), key(source)));
+  for (const root of getSaveSourceDirectories(savePath, appid)) {
+    let relative = path.relative(key(root), key(source));
+    if (outside(relative)) {
+      if (!aliasesPossible) continue;
+      const realRoot = canonicalPath(root);
+      const realParent = canonicalPath(path.dirname(source));
+      const realSource = canonicalPath(source) || (realParent && path.join(realParent, path.basename(source)));
+      if (!realRoot || !realSource) continue;
+      relative = path.relative(key(realRoot), key(realSource));
+      if (outside(relative)) continue;
+    }
+    const parts = relative.split(path.sep).filter(Boolean);
+    // A broad parent may contain many AppIDs. Only this game's child is valid.
+    if (key(root) === key(savePath) && path.basename(savePath) !== appid && parts.length &&
+        /^\d+$/.test(parts[0]) && parts[0] !== appid) continue;
+    const names = parts.map(part => part.toLowerCase());
+    if (key(root) === key(savePath) && ["steam_settings", "remote"].includes(names[0]) && parts.length > 1 &&
+        /^\d+$/.test(parts[1]) && parts[1] !== appid) continue;
+    if (directory) {
+      if (!parts.length || parts.length <= 2 || tenoke && parts.length <= 6) return accept();
+      continue;
+    }
+    const base = names[names.length - 1];
+    if (parts.length === 1 && ["achievements.json", "achievements.ini", "user_stats.ini", "stats.bin"].includes(base)) return accept();
+    if (parts.length === 1 && path.basename(root).toLowerCase() === "stats" && base === "stats.ini") return accept();
+    if (platform === "uplay" && parts.length === 1 && base === "achievements.cfg") return accept();
+    if (parts.length === 2 && names[0] === "stats" && ["achievements.ini", "stats.ini"].includes(base)) return accept();
+    if (parts.length <= 3 && base === "achievements.ini") return accept();
+    if (base === "user_stats.ini" && (parts.length === 2 && names[0] === "steamdata" || tenoke && parts.length <= 7)) return accept();
+  }
+  return result;
+}
+
 function resolveSaveFilePath(saveBase, appid) {
   const id = String(appid ?? "").trim();
-  const candidates = [
-    ...(id ? [
-      path.join(saveBase, "steam_settings", id, "achievements.json"),
-      path.join(saveBase, id, "achievements.json"),
-      path.join(saveBase, "remote", id, "achievements.json"),
-    ] : []),
-    path.join(saveBase, "achievements.json"),
-  ];
+  const candidates = getSaveSourceDirectories(saveBase, appid).map(dir => path.join(dir, "achievements.json"));
   for (const file of candidates) {
     if (!fs.existsSync(file)) continue;
     let parsed;
@@ -1051,10 +1118,19 @@ function loadAchievementsFromSaveFileRaw(saveDir, fallback = {}, options = {}) {
   const appid = configMeta?.appid != null ? String(configMeta.appid) : null;
   const configPathOverride =
     (configMeta && configMeta.config_path) || selectedConfigPath || null;
-  const normalizedPlatform = String(configMeta?.platform || "")
-    .trim()
-    .toLowerCase();
+  const normalizedPlatform = integrationPlatform(configMeta);
+  const sourceAllowed = file => !configMeta?.save_path || inspectLocalAchievementSource(configMeta, file).allowed;
+  const acceptSource = file => {
+    if (!sourceAllowed(file)) return false;
+    try { options.onSourceResolved?.(file); } catch {}
+    return true;
+  };
+  if (configMeta?.save_path && !inspectLocalAchievementSource(configMeta, saveDir, { directory: true }).allowed) return fallback;
 
+  if (require("./fh2-achievements").isConfig(configMeta)) {
+    const parsed = require("./fh2-achievements").loadConfigSnapshot(configMeta, fallback);
+    return parsed.valid ? parsed.snapshot : fallback;
+  }
   if (normalizedPlatform === "x360recomp") {
     const parsed = require("./x360-recomp-state").loadConfigSnapshot(configMeta, fallback);
     return parsed.valid ? parsed.snapshot : fallback;
@@ -1085,6 +1161,7 @@ function loadAchievementsFromSaveFileRaw(saveDir, fallback = {}, options = {}) {
       runeAchievementsFile &&
       fs.existsSync(runeAchievementsFile))
   ) {
+    if (!acceptSource(runeAchievementsFile)) return fallback;
     const parsed = readRuneUplayAchievementsCfg(
       runeAchievementsFile,
       fallback || {},
@@ -1099,7 +1176,7 @@ function loadAchievementsFromSaveFileRaw(saveDir, fallback = {}, options = {}) {
     const stateFile =
       getMarkerPatchStateFile(configMeta) ||
       (saveDir ? path.join(saveDir, "settings.txt") : "");
-    const parsed = readMarkerPatchSnapshot(stateFile, fallback || {});
+    const parsed = readMarkerPatchSnapshot(stateFile, fallback || {}, configMeta);
     const snapshot = parsed.valid ? parsed.snapshot : fallback || {};
     return mergeEarnedTimeFromCached(snapshot, fallback || {});
   }
@@ -1112,9 +1189,16 @@ function loadAchievementsFromSaveFileRaw(saveDir, fallback = {}, options = {}) {
       getMadnessPatchCheckpointRoot(configMeta) || saveDir || "";
     const stateFile = getLatestMadnessPatchStateFile(checkpointRoot);
     if (!stateFile) return fallback || {};
-    const parsed = readMadnessPatchSnapshot(stateFile, fallback || {});
+    const parsed = readMadnessPatchSnapshot(stateFile, fallback || {}, configMeta);
     const snapshot = parsed.valid ? parsed.snapshot : fallback || {};
     return mergeEarnedTimeFromCached(snapshot, fallback || {});
+  }
+
+  if (xliveSteamworks.isConfig(configMeta)) {
+    const file = configMeta.xls_active_state_file || xliveSteamworks.listAllStateFiles(configMeta)[0]?.filePath;
+    if (!file || !xliveSteamworks.isExpectedStateFile(configMeta, file)) return fallback || {};
+    const parsed = xliveSteamworks.readSnapshot(file, fallback || {});
+    return parsed.valid ? parsed.snapshot : fallback || {};
   }
 
   if (
@@ -1153,7 +1237,7 @@ function loadAchievementsFromSaveFileRaw(saveDir, fallback = {}, options = {}) {
       try {
         const entries = fs.readdirSync(curDir, { withFileTypes: true });
         for (const ent of entries) {
-          if (ent.isFile() && ent.name.toLowerCase() === targetLc) {
+          if (ent.isFile() && ent.name.toLowerCase() === targetLc && sourceAllowed(path.join(curDir, ent.name))) {
             return path.join(curDir, ent.name);
           }
         }
@@ -1279,6 +1363,7 @@ function loadAchievementsFromSaveFileRaw(saveDir, fallback = {}, options = {}) {
   const fromIniSection = (sec) => parseAchievementIniSection(sec);
 
   if (fs.existsSync(saveJsonPath)) {
+    if (!acceptSource(saveJsonPath)) return fallback;
     try {
       const parsed = JSON.parse(fs.readFileSync(saveJsonPath, "utf-8"));
       if (!looksLikeSaveJson(parsed)) return fallback || {};
@@ -1423,6 +1508,7 @@ function loadAchievementsFromSaveFileRaw(saveDir, fallback = {}, options = {}) {
   }
 
   if (fs.existsSync(tenokeIniPath)) {
+    if (!acceptSource(tenokeIniPath)) return fallback;
     const schemaEntries = readAchievementSchemaArray(
       configMeta,
       configPathOverride,
@@ -1441,6 +1527,7 @@ function loadAchievementsFromSaveFileRaw(saveDir, fallback = {}, options = {}) {
     try {
       const converted = {};
       if (fs.existsSync(onlineFixIniPath)) {
+        if (!acceptSource(onlineFixIniPath)) return fallback;
         const parsed = parseIniWithEncoding(onlineFixIniPath);
         if (!parsed || typeof parsed !== "object") return fallback || {};
         const flat = flattenIniSections(parsed);
@@ -1452,6 +1539,7 @@ function loadAchievementsFromSaveFileRaw(saveDir, fallback = {}, options = {}) {
       }
 
       const hasOnlineFixStats = fs.existsSync(onlineFixStatsPath);
+      if (hasOnlineFixStats && !acceptSource(onlineFixStatsPath)) return fallback;
       const stats = hasOnlineFixStats
         ? parseOnlineFixStatsIni(onlineFixStatsPath)
         : {};
@@ -1474,6 +1562,7 @@ function loadAchievementsFromSaveFileRaw(saveDir, fallback = {}, options = {}) {
   }
 
   if (fs.existsSync(iniPath)) {
+    if (!acceptSource(iniPath)) return fallback;
     try {
       const parsed = parseIniWithEncoding(iniPath);
       const flat = flattenIniSections(parsed);
@@ -1492,6 +1581,7 @@ function loadAchievementsFromSaveFileRaw(saveDir, fallback = {}, options = {}) {
   }
 
   if (fs.existsSync(binPath)) {
+    if (!acceptSource(binPath)) return fallback;
     try {
       const schemaPath =
         resolveConfigSchemaPath(configMeta, configPathOverride) ||
@@ -1544,6 +1634,7 @@ module.exports = {
   flattenIniSections,
   canonNameFromIniSection,
   getNameIndexFromConfigPath,
+  inspectLocalAchievementSource,
   normalizeEpoch,
   hexLE32FromAny,
   getSafeLocalizedText,

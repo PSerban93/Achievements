@@ -235,9 +235,9 @@ async function collectProfileEntries(userDataDir, options = {}) {
   return entries;
 }
 
-function createProfileFilesSnapshot(userDataDir) {
+function createProfileFilesSnapshot(userDataDir, parentDir) {
   const snapshotDir = fs.mkdtempSync(
-    path.join(os.tmpdir(), "achievements-profile-backup-files-"),
+    path.join(parentDir || os.tmpdir(), parentDir ? ".achievements-profile-snapshot-" : "achievements-profile-backup-files-"),
   );
   try {
     for (const fileName of PROFILE_BACKUP_FILES) {
@@ -287,9 +287,9 @@ function buildBackupSummary(entries) {
   };
 }
 
-function createZstdCompressor() {
+function createZstdCompressor(level = ZSTD_COMPRESSION_LEVEL) {
   const params = {
-    [zlib.constants.ZSTD_c_compressionLevel]: ZSTD_COMPRESSION_LEVEL,
+    [zlib.constants.ZSTD_c_compressionLevel]: level,
   };
   if (Number.isInteger(zlib.constants.ZSTD_c_checksumFlag)) {
     params[zlib.constants.ZSTD_c_checksumFlag] = 1;
@@ -352,7 +352,7 @@ async function writeStreamingTarZstd(
   }
 
   const pack = tar.pack();
-  const compressor = createZstdCompressor();
+  const compressor = createZstdCompressor(options.compressionLevel);
   let archivePipelineError = null;
   const archivePipeline = pipeline(pack, compressor, output).catch((error) => {
     archivePipelineError = error;
@@ -418,6 +418,10 @@ async function createProfileBackup({
   destinationPath,
   appVersion,
   onProgress,
+  compressionLevel = ZSTD_COMPRESSION_LEVEL,
+  verifyData = false,
+  automaticBackup = null,
+  snapshotParent,
 }) {
   if (!userDataDir || !destinationPath) {
     throw new Error("Backup source and destination are required.");
@@ -429,7 +433,7 @@ async function createProfileBackup({
     { phase: "preparing", percent: 0, current: 0, total: 0, itemName: "" },
     { force: true },
   );
-  const profileFilesSnapshotDir = createProfileFilesSnapshot(userDataDir);
+  const profileFilesSnapshotDir = createProfileFilesSnapshot(userDataDir, snapshotParent);
   try {
     reportProgress(
       { phase: "scanning", percent: 3, current: 0, total: 0, itemName: "" },
@@ -465,6 +469,7 @@ async function createProfileBackup({
       createdAt: new Date().toISOString(),
       appVersion: String(appVersion || "unknown"),
       sourceUserDataRoot: path.resolve(userDataDir),
+      ...(automaticBackup ? { automaticBackup } : {}),
       summary,
       entries: entries.map((entry) => ({
         path: entry.relativePath,
@@ -484,6 +489,7 @@ async function createProfileBackup({
       { force: true },
     );
     await writeStreamingTarZstd(tempPath, entries, manifest, {
+      compressionLevel,
       onProgress(progress = {}) {
         const totalBytes = Number(progress.totalBytes || 0);
         const ratio = totalBytes > 0
@@ -508,6 +514,10 @@ async function createProfileBackup({
           `Profile file changed while creating the backup: ${entry.relativePath}`,
         );
       }
+    }
+    if (verifyData) {
+      reportProgress({ phase: "verifying", percent: 99 }, { force: true });
+      await inspectProfileBackup(tempPath, { verifyData: true });
     }
     // The temp file is a sibling, so rename replaces the destination on the
     // same volume. Keep the previous archive in place if replacement fails.

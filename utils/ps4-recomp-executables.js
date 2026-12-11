@@ -80,8 +80,17 @@ function literalRuntime(root, source) {
 }
 
 function discover(root, port, { titleId = "", legacyProcessName = "" } = {}) {
+  if (port.port === "lantern") return { executable: port.launcher || "", defaultArguments: port.lanternArguments,
+    processName: path.basename(port.lanternRuntime), runtimeExecutable: port.lanternRuntime };
+  if (port.recompLauncherExecutable) {
+    const launcher = require("./recomp-launcher-installation");
+    return { executable: port.recompLauncherCanLaunch ? path.relative(root, port.recompLauncherExecutable) : "",
+      runtimeExecutable: port.recompLauncherExecutable, processName: path.basename(port.recompLauncherExecutable),
+      defaultArguments: port.recompLauncherCanLaunch ? launcher.quoteArguments(port.recompLauncherArgs) : "", recompLauncher: true,
+      recompLauncherSelector: port.recompLauncherSelector };
+  }
   const entry = launcher(root, port, candidates(root, ""));
-  if (port.compiledLauncher) {
+  if (port.compiledLauncher && !port.compiledLiteral) {
     const runtimes = (port.compiledRuntime || []).filter((file) => executableFile(root, file));
     return { executable: entry ? path.relative(root, entry) : "", defaultArguments: "",
       processName: runtimes.length === 1 ? path.basename(runtimes[0]) : runtimes.map((file) => path.basename(file)),
@@ -94,7 +103,7 @@ function discover(root, port, { titleId = "", legacyProcessName = "" } = {}) {
   });
   // A CLI runner's presence does not prove that a newly found GUI executable
   // accepts --play. Keep that option only when its launcher declares it.
-  const defaultArguments = entry ? port.hasRunner && owned.length === 1 &&
+  const defaultArguments = entry ? port.compiledLiteral ? port.declaredLaunchArguments || "" : port.hasRunner && owned.length === 1 &&
     /\.add_argument\(\s*['"]--play['"]/.test(owned[0].source) ? "--play" : "" : undefined;
   // Existing runners keep their argument-based runtime matching. Only native
   // generic installations get the new exact executable-path contract.
@@ -125,4 +134,4 @@ function matchesPathOptions(command, options) {
   return true;
 }
 
-module.exports = { discover, commandExecutable, matchesPathOptions };
+module.exports = { discover, commandExecutable, matchesPathOptions, executableFile };

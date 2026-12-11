@@ -45,7 +45,28 @@ function findMostSpecificContainingRoot(targetPath, rootPaths) {
   return bestRoot ? { root: bestRoot, target } : null;
 }
 
+function collectShadPs4SaveDeletionFiles(config = {}) {
+  const text = value => typeof value === "string" ? value.trim() : "";
+  // Stay with the configured source, even if it is missing. The runtime reader
+  // can select another active user's file, which must never be used for deletion.
+  const source = text(config.shadps4_progress_path) || text(config.save_path);
+  if (!source || !path.isAbsolute(source)) return [];
+  if (/\.xml$/i.test(source)) return [path.normalize(source)];
+
+  const xmlDir = path.basename(source).toLowerCase() === "xml"
+    ? source : path.join(source, "Xml");
+  try {
+    return fs.readdirSync(xmlDir, { withFileTypes: true })
+      .filter(entry => entry.isFile() && /^trop(_\d{2})?\.xml$/i.test(entry.name))
+      .map(entry => path.join(xmlDir, entry.name));
+  } catch (error) {
+    if (["ENOENT", "ENOTDIR"].includes(error.code)) return [];
+    throw error;
+  }
+}
+
 module.exports = {
+  collectShadPs4SaveDeletionFiles,
   findMostSpecificContainingRoot,
   isStrictDescendantPath,
   normalizeAbsolutePath,

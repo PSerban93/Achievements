@@ -8,6 +8,7 @@ const os = require("os");
 const { samePath } = require("./pc-ports");
 const collections = require("./ps4-recomp-collections");
 const compiledLaunchers = require("./ps4-recomp-compiled-launcher");
+const launcherInstallation = require("./recomp-launcher-installation");
 const GAME_PATH_KEYS = ["game_dir", "game_path", "game", "app0", "prepared_dir", "update", "update_dir", "base", "base_dir"];
 
 function regular(file) {
@@ -168,6 +169,14 @@ function settingsCandidates(root, launchers, hints = []) {
     }
   }
   const external = new Map();
+  // Launcher-declared local filenames need no per-game filename catalogue.
+  for (const entry of launchers) for (const file of Object.values(literalPaths(entry.source, root))) {
+    if (!/\.(?:json|ini)$/i.test(file) || !samePath(root, path.dirname(file)) && !["data", "user", "launcher"].some(name => samePath(path.join(root, name), path.dirname(file))) || !regular(file)) continue;
+    const item = local.find(candidate => samePath(candidate.file, file));
+    if (item) item.bindings.push(entry);
+    else local.push({ file, external: false, bindings: [entry] });
+    if (local.length > 512) throw new Error("PS4 Recomp declared settings exceed discovery limits");
+  }
   for (const entry of launchers) for (const location of externalLocations(entry)) {
     if (!regular(location.file)) continue;
     const item = external.get(location.file) || { ...location, external: true, bindings: [] };
@@ -196,7 +205,12 @@ function resolveSettings(root, launchers, identity, hints, active, compiled) {
     .flatMap((entry) => entry.source.match(/\bCUSA\d{5}\b/g) || []));
   const families = new Set(launchers.filter((entry) => /\bCUSA\d{5}\b/.test(entry.source)).flatMap(externalLocations).map((location) => path.resolve(location.file).toLowerCase()));
   for (const candidate of candidates) {
-    if (compiled && !compiled.settings.some((file) => samePath(file, candidate.file))) continue;
+    const declaredSetting = compiled?.settings.some((file) => samePath(file, candidate.file));
+    // Raw string constants describe possible filenames/default IDs, not an
+    // exclusive path contract. Only a same-installation saved binding can
+    // extend those hints, after validating the actual SFO below. The parsed
+    // path-contract reader keeps its strict ownership rules.
+    if (compiled && !declaredSetting && !(compiled.literalPackage && candidate.savedTitleIds?.size)) continue;
     const activeBinding = candidate.bindings.some((entry) => active.has(entry));
     const rank = !candidate.external ? 4 : activeBinding || candidate.compiled ? 3 : candidate.savedTitleIds?.size ? 2 : 0;
     if (candidate.external && rank === 0 && (active.size || hasSavedBinding || families.size > 1)) continue;
@@ -208,6 +222,9 @@ function resolveSettings(root, launchers, identity, hints, active, compiled) {
       }
       const gameRoot = gamePath(cfg, root);
       if (!gameRoot) continue; // Graphics/settings files cannot select the game.
+      const savedIdentity = candidate.savedTitleIds?.has(identity(gameRoot).ps4_recomp_title_id);
+      if (compiled && !declaredSetting && !savedIdentity) continue;
+      if (compiled?.literalPackage && !compiled.titleIds?.includes(identity(gameRoot).ps4_recomp_title_id) && !savedIdentity) continue;
       const declaredGames = ["game_dir", "game_path", "game", "app0", "update", "base", "base_dir", "update_dir"].map((key) => cfg[key])
         .filter((value) => typeof value === "string" && value.trim()).map((value) => identity(path.resolve(root, value)).ps4_recomp_title_id).filter(Boolean);
       if (new Set(declaredGames).size > 1) throw new Error("PS4 Recomp base and update belong to different games");
@@ -281,7 +298,7 @@ function packageDeclarations(root, owners = []) {
   }
   return declarations;
 }
-function resolve(root, { identity, collection, hints = [], packageOwner }) {
+function resolveLegacy(root, { identity, collection, hints = [], packageOwner }) {
   if (!directory(root)) return null;
   const owners = [packageOwner, ...hints.filter((hint) => samePath(hint.ps4_recomp_install_root, root)).map((hint) => hint.ps4_recomp_package_owner)].filter(Boolean);
   const declared = packageDeclarations(root, owners);
@@ -300,16 +317,38 @@ function resolve(root, { identity, collection, hints = [], packageOwner }) {
     });
   if (!scripts.length && !prepared && !nativeLayout && !nativeCandidate && !binding) return null;
   const launchers = launcherSources(root);
-  // Source-based launchers keep their existing adapter. Compiled readers are
-  // prepared asynchronously and only consulted for source-free installations.
-  if (!scripts.length && !launchers.length) compiledLaunchers.restore(root, hints);
-  const compiled = !scripts.length && !launchers.length ? compiledLaunchers.resolveContract(root) : null;
   const active = activeSources(root, launchers, scripts);
   const ownedCollection = scripts.map((entry) => collections.identify(entry.source)).find(Boolean);
   if (ownedCollection) for (const entry of launchers) {
     if (collections.identify(entry.source)?.port === ownedCollection.port) active.add(entry);
   }
-  let selected = resolveSettings(root, launchers, identity, hints, active, compiled);
+  // A runner may delegate unresolved settings to a compiled GUI. A working
+  // source/runner reader retains priority; warming the archive cache at boot
+  // must not change its game, settings, log or user directory. Installations
+  // already owned by a saved compiled contract retain that reader.
+  let useCompiled = !launchers.length && !ownedCollection, selected;
+  const compiledOwner = hints.some(hint => samePath(hint.ps4_recomp_install_root, root) &&
+    hint.ps4_recomp_compiled_launcher?.version === 1 && hint.ps4_recomp_compiled_launcher.contracts?.length);
+  if (useCompiled && scripts.length && !compiledOwner) {
+    selected = resolveSettings(root, launchers, identity, hints, active, null);
+    if (selected) useCompiled = false;
+  }
+  if (useCompiled) compiledLaunchers.restore(root, hints);
+  const compiled = useCompiled ? compiledLaunchers.resolveContract(root) : null;
+  if (compiled?.literalPackage) {
+    const dataRoots = [...new Set(scripts.map(entry => literalPaths(entry.source, root).data).filter(Boolean).map(value => path.resolve(value)))];
+    if (dataRoots.length > 1) throw new Error("PS4 launcher runners disagree about the data directory");
+    const dataRoot = dataRoots[0] || root;
+    // Respect the runner's explicit DATA_DIR environment override instead of
+    // accidentally importing stale settings beside the executable.
+    const relocate = file => samePath(path.dirname(file), root) ? path.join(dataRoot, path.basename(file)) : file;
+    compiled.settings = compiled.settings.map(relocate);
+    compiled.logFiles = compiled.logFiles.map(relocate);
+    compiled.logDirectories = [...new Set(compiled.logFiles.map(file => path.dirname(file)))];
+    compiled.dataRoot = dataRoot;
+  }
+  selected ||= resolveSettings(root, launchers, identity, hints, active, compiled);
+  if (compiled?.literalPackage && !selected) throw new Error("Declared PS4 launcher settings do not select a supported native game; configure the game folder in the launcher and rescan");
   const compiledErrors = !scripts.length && !launchers.length && compiledLaunchers.cached(root)?.errors;
   if (!selected && !compiled && compiledErrors?.length) throw new Error(compiledErrors[0]);
   if (binding) {
@@ -375,11 +414,49 @@ function resolve(root, { identity, collection, hints = [], packageOwner }) {
     identityFiles: [...new Set([...entryFiles(root), ...(compiled?.executables || []).map((file) => path.relative(root, file)), ...[...launchers, ...scripts].map((entry) => path.relative(root, entry.file))])],
     settingsFiles: [...new Set([settingsFile, ...(compiled?.settings || []), ...(compiled?.dependencies || []), ...pendingExternal, ...localPending.map((entry) => entry.file), ...(binding ? [binding.declarationFile, binding.packageSettings].filter(Boolean) : []), ...(chosen?.dataRoot ? [path.join(chosen.dataRoot, "game-folder")] : []), ...["settings.json", "launcher.ini", "launcher.json", "data/launcher.json", "data/settings.json", "user/launcher.json", "user/launcher.ini", "launcher/settings.json"].map((name) => path.join(root, name))])],
     launcherSources: chosen?.bindings || [], logFiles, runtimeOverrides: overrides, nativeLayout, nativeConfigured: !!nativeConfigured, hasRunner: scripts.length > 0,
-    selectedGameRoot: chosen?.gameRoot || "", declaredDataRoot: binding?.dataRoot || chosen?.dataRoot || nativeLocation(["DATA", "DATA_DIR"]),
+    selectedGameRoot: chosen?.gameRoot || "", declaredDataRoot: compiled?.dataRoot || binding?.dataRoot || chosen?.dataRoot || nativeLocation(["DATA", "DATA_DIR"]),
     declaredUserRoot: compiled?.userRoot || nativeLocation(["USER", "USER_DIR"]),
     ...(compiled ? { compiledLauncher: compiledLaunchers.snapshot(root), compiledLogDirectories: compiled.logDirectories, compiledRuntime: compiled.runtime } : {}),
+    ...(compiled?.literalPackage ? { compiledLiteral: true, declaredLaunchArguments: compiled.launchArguments } : {}),
     ...(binding ? { packageOwner: binding.packageOwner } : {}),
     allowRunnerGameDefault: new Set(launchers.flatMap((entry) => entry.source.match(/\bCUSA\d{5}\b/g) || [])).size <= 1 };
+}
+
+function resolve(root, options) {
+  const legacy = options.launcherContext ? null : resolveLegacy(root, options);
+  if (legacy && (legacy.port !== "generic" || legacy.selectedGameRoot)) return legacy;
+  const declared = options.launcherContext ? { contexts: [options.launcherContext] } : launcherInstallation.read(root, options);
+  const choices = [];
+  for (const context of declared.contexts) {
+    const originals = launcherInstallation.gameDirectories(context, options).filter(dir => options.identity(dir).ps4_recomp_title_id);
+    if (!originals.length) continue;
+    const ids = new Set(originals.map(dir => options.identity(dir).ps4_recomp_title_id));
+    if (ids.size !== 1 || !launcherInstallation.acceptsIdentity(context, [...ids][0])) throw new Error("RecompLauncher PS4 identity differs from PARAM.SFO");
+    if (context.paths.data.length > 1 || context.paths.user.length > 1) throw new Error("Multiple declared PS4 data/user directories");
+    choices.push({ context, gameRoot: originals[0] });
+  }
+  if (!choices.length) return legacy;
+  if (choices.length > 1) {
+    const hints = (options.hints || []).filter(hint => samePath(hint.ps4_recomp_install_root, root));
+    const selected = hints.length === 1 ? choices.filter(choice => options.identity(choice.gameRoot).ps4_recomp_title_id === hints[0].ps4_recomp_title_id) : [];
+    if (selected.length === 1) choices.splice(0, choices.length, selected[0]);
+    else return { port: "launcher-collection", contexts: choices.map(choice => choice.context) };
+  }
+  const { context, gameRoot } = choices[0], dataRoot = context.paths.data[0] || root;
+  const userRoot = context.paths.user[0] || path.join(dataRoot, "user");
+  if (!launcherInstallation.allowed(userRoot, options)) return null;
+  if (legacy) return { ...legacy, selectedGameRoot: gameRoot,
+    declaredDataRoot: legacy.declaredDataRoot || dataRoot, declaredUserRoot: legacy.declaredUserRoot || userRoot,
+    settingsFiles: [...new Set([...(legacy.settingsFiles || []), ...context.files])] };
+  return { port: "generic", launcher: "", env: "", script: "", hasRunner: false,
+    settingsFile: context.files[0], settingsFiles: context.files, identityFiles: context.files.filter(file => launcherInstallation.inside(root, file)).map(file => path.relative(root, file)),
+    selectedGameRoot: gameRoot, declaredDataRoot: dataRoot, declaredUserRoot: userRoot,
+    recompLauncherExecutable: context.executable, recompLauncherArgs: context.args,
+    recompLauncherSelector: launcherInstallation.processSelector(context),
+    // An environment-dependent GUI is discovered for progress, not guessed
+    // into an incomplete Play command. Existing launch settings are preserved.
+    recompLauncherCanLaunch: !Object.keys(context.env).length && context.launchComplete !== false,
+    allowRunnerGameDefault: false };
 }
 
 module.exports = { resolve, text, regular, directory, readSettings, runners, launcherSources, gamePath, literalPaths, packageDeclarations };

@@ -262,8 +262,10 @@ window.addEventListener('DOMContentLoaded', () => {
       document.querySelector(".desc").textContent = notificationData.description;
       document.querySelector(".icon img").src = `file:///${notificationData.iconPath}`;
 
-      const total = Math.max(0, Number(metaDur?.content || 10000));
-      const timelineScale = Math.max(0.1, total / baseTotal);
+      const total = Math.max(0, Number(metaDur?.content || baseTotal));
+      // The CSS sequence ends at 7s + 0.5s; the declared display duration is
+      // independent of that reference timeline (Auto currently uses 10s).
+      const timelineScale = Math.max(0.1, total / 7500);
       document.documentElement.style.setProperty(
         "--timeline-scale",
         timelineScale.toFixed(4)

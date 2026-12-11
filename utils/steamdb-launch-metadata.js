@@ -63,6 +63,7 @@ function getSortedLaunchOptions(options = []) {
 }
 
 function pickBestLaunchOption(options = []) {
+  if (process.platform === "darwin") return getCandidateLaunchOptions(options)[0] || null;
   const sorted = getSortedLaunchOptions(options);
   return sorted?.[0] || null;
 }
@@ -70,6 +71,10 @@ function pickBestLaunchOption(options = []) {
 function getCandidateLaunchOptions(options = []) {
   const sorted = getSortedLaunchOptions(options) || [];
   if (!sorted.length) return [];
+  if (process.platform === "darwin") {
+    const native = require("./macos-launch-metadata").nativeOptions(sorted);
+    if (native) return native;
+  }
 
   const windowsPreferred = sorted.filter((option) => {
     const os = String(option?.operatingSystem || "").toLowerCase();
@@ -88,7 +93,8 @@ function collectProcessNames(options = []) {
   const sorted = getCandidateLaunchOptions(options);
   return normalizeProcessNameValue(
     sorted.map((option) =>
-      path.win32.basename(String(option.executable).replace(/\//g, "\\")),
+      process.platform === "darwin" ? require("./macos-launch-metadata").processName(option.executable) :
+        path.win32.basename(String(option.executable).replace(/\//g, "\\")),
     ),
   );
 }

@@ -878,6 +878,16 @@ function isSonyRawHidSnapshot(rawSnapshot) {
   return profileId.startsWith("sony-") || Number(rawSnapshot.vid) === 0x054c;
 }
 
+function matchesRawHidDevice(rawSnapshot, deviceInfo) {
+  if (!rawSnapshot) return false;
+  if (!deviceInfo) return true;
+  // A raw Sony report must not replace another controller's digital buttons.
+  // Some drivers omit IDs; retain the fallback when identity is unavailable.
+  return [ ["vid", "vendorId"], ["pid", "productId"] ].every(([rawKey, infoKey]) =>
+    !Number(rawSnapshot[rawKey]) || !Number(deviceInfo[infoKey]) ||
+    Number(rawSnapshot[rawKey]) === Number(deviceInfo[infoKey]));
+}
+
 function mergeSonyRawHidStandardState(baseState, rawHidState, options = {}) {
   if (!baseState) return rawHidState || null;
   if (!rawHidState) return baseState;
@@ -950,8 +960,10 @@ function mergeSonyRawHidStandardState(baseState, rawHidState, options = {}) {
       Number(baseState.packetNumber || 0),
       Number(rawHidState.packetNumber || 0),
     ),
-    buttons:
-      (Number(baseState.buttons || 0) | Number(rawHidState.buttons || 0)) >>> 0,
+    // The two transports can deliver a press/release at different times. ORing
+    // their snapshots can resurrect a released button and emit a second edge.
+    // A decoded Sony report includes the complete digital state, including 0.
+    buttons: Number(rawHidState.buttons || 0) >>> 0,
     systemButtons:
       (Number(baseState.systemButtons || 0) |
         Number(rawHidState.systemButtons || 0)) >>>
@@ -2212,6 +2224,7 @@ function createModernGameInputPollingBackend(logger, api = null, options = {}) {
     if (deviceOut[0]) updateLockedDevice(deviceOut[0]);
     const devicePtr = deviceOut[0] || lockedDevice;
     const deviceKey = getPointerKey(devicePtr);
+    if (!matchesRawHidDevice(rawHidSnapshot, getGameInputDeviceInfoSummary(devicePtr))) rawHidSnapshot = null;
     const rawHidFallbackState = createRawHidGamepadState(
       rawHidSnapshot,
       deviceKey,
@@ -2255,7 +2268,9 @@ function createModernGameInputPollingBackend(logger, api = null, options = {}) {
         return {
           ...rawHidFallbackState,
           buttons:
-            (Number(rawHidFallbackState.buttons) | controllerButtons) >>> 0,
+            (isSonyRawHidSnapshot(rawHidSnapshot)
+              ? Number(rawHidFallbackState.buttons)
+              : Number(rawHidFallbackState.buttons) | controllerButtons) >>> 0,
           systemButtons:
             (Number(rawHidFallbackState.systemButtons) | systemButtons) >>> 0,
           deviceKey: deviceKey || rawHidFallbackState.deviceKey,
@@ -2345,10 +2360,12 @@ function createModernGameInputPollingBackend(logger, api = null, options = {}) {
       }
 
       if (!isHRESULTSuccess(attempt.hr) || !attempt.reading) {
-        const syntheticState =
-          createSyntheticSystemButtonState(
-            getSystemButtonSnapshot(lockedDeviceKey),
-          ) || createRawHidGamepadState(rawHidSnapshot, lockedDeviceKey);
+        // A guide-only snapshot must not temporarily erase held shoulders or
+        // face buttons when a complete HID report is available.
+        const rawState = createRawHidGamepadState(rawHidSnapshot, lockedDeviceKey);
+        const guideState = createSyntheticSystemButtonState(getSystemButtonSnapshot(lockedDeviceKey));
+        const syntheticState = isSonyRawHidSnapshot(rawHidSnapshot)
+          ? rawState || guideState : guideState || rawState;
         if (syntheticState) {
           lastLoggedError = null;
           return [syntheticState];
@@ -2498,6 +2515,8 @@ function normalizeBackendPreference(value) {
 }
 
 function resolvePreferredBackend(logger, preferredBackend = "auto", options = {}) {
+  if (process.platform === "darwin") return require("./macos-controller").createMacController({ logger });
+  if (process.platform === "linux") return require("./linux-controller").createLinuxController({ logger });
   const requestedBackend = normalizeBackendPreference(preferredBackend);
   const errors = [];
   const relevantBindings = Array.isArray(options.bindings)
@@ -2582,6 +2601,17 @@ function resolvePreferredBackend(logger, preferredBackend = "auto", options = {}
 }
 
 function inspectControllerBackendAvailability() {
+  if (process.platform === "darwin") {
+    const available = !!require("./macos-native").helperPath("achievements-controller-macos");
+    return { gameInput: { available: false, error: "Windows only" }, xInput: { available: false, error: "Windows only" },
+      macos: { available, error: available ? null : "macos-controller-missing" }, anyAvailable: available };
+  }
+  if (process.platform === "linux") {
+    let available = true, error = null;
+    try { require("./linux-controller").loadIoctl(); } catch (cause) { available = false; error = cause.message; }
+    return { gameInput: { available: false, error: "Windows only" }, xInput: { available: false, error: "Windows only" },
+      linux: { available, error }, anyAvailable: available };
+  }
   const gameInput = {
     available: false,
     dllName: null,
@@ -2789,7 +2819,7 @@ function createControllerInputManager(options = {}) {
     try {
       onAction(type, {
         source:
-          backend?.type === "gameinput"
+          backend?.type === "gamecontroller" ? "controller-macos" : backend?.type === "evdev" ? "controller-linux" : backend?.type === "gameinput"
             ? "controller-gameinput"
             : "controller-xinput",
         ...payload,
@@ -3187,6 +3217,15 @@ function createControllerInputManager(options = {}) {
     const previousButtons = slot.previousButtons;
     const buttons = slot.current.buttons;
 
+    // A button held as part of a custom activation chord must not also select
+    // a row, open a menu or cancel an action on entering Control Mode.
+    const heldBinding = getOverlayControlModeBinding?.() || DEFAULT_OVERLAY_CONTROLLER_CONTROL_MODE_BINDING;
+    for (const [button, action] of [["A", "overlay.activate"], ["X", "overlay.context"], ["B", "overlay.back"]]) {
+      if (!heldBinding.includes(button) && wasButtonPressed(previousButtons, buttons, XINPUT_BUTTONS[button])) {
+        emitAction(action, { userIndex: controlMode.userIndex });
+      }
+    }
+
     const snapPressed = hasButtons(buttons, XINPUT_BUTTONS.Y);
     const snapPressedBefore = hasButtons(previousButtons, XINPUT_BUTTONS.Y);
     if (!snapPressed) {
@@ -3222,7 +3261,7 @@ function createControllerInputManager(options = {}) {
     }
 
     emitDpadRepeat(
-      "overlay.nudge",
+      "overlay.navigate",
       "up",
       previousButtons,
       buttons,
@@ -3230,7 +3269,7 @@ function createControllerInputManager(options = {}) {
       now,
     );
     emitDpadRepeat(
-      "overlay.nudge",
+      "overlay.navigate",
       "down",
       previousButtons,
       buttons,
@@ -3238,7 +3277,7 @@ function createControllerInputManager(options = {}) {
       now,
     );
     emitDpadRepeat(
-      "overlay.nudge",
+      "overlay.navigate",
       "left",
       previousButtons,
       buttons,
@@ -3246,7 +3285,7 @@ function createControllerInputManager(options = {}) {
       now,
     );
     emitDpadRepeat(
-      "overlay.nudge",
+      "overlay.navigate",
       "right",
       previousButtons,
       buttons,

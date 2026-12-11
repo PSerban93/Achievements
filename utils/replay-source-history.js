@@ -21,10 +21,10 @@ class ReplaySourceHistory {
     if (this.entries.length >= MAX_SOURCES || this.entries.reduce((n, e) => n + e.stat.size, 0) >= MAX_BYTES)
       throw failure("Replay source retention reached its safety limit. Existing sources were kept.", "replay-history-full");
   }
-  async add(found, settings, sentAt, { sourceConfirmed = false } = {}) {
+  async add(found, settings, sentAt, { sourceConfirmed = false, sourceConfirmation = "unconfirmed" } = {}) {
     const entry = { id: randomUUID(), key: contextKey(settings), provider: settings.provider, file: found.file,
-      stat: { size: found.stat.size, mtimeMs: found.stat.mtimeMs }, metadata: found.metadata,
-      start: sentAt - found.metadata.duration * 1000, end: sentAt, published: false, pinned: false, sourceConfirmed:sourceConfirmed===true };
+      stat: { size: found.stat.size, mtimeMs: found.stat.mtimeMs, dev: found.stat.dev, ino: found.stat.ino, birthtimeMs: found.stat.birthtimeMs }, metadata: found.metadata,
+      start: sentAt - found.metadata.duration * 1000, end: sentAt, published: false, pinned: false, sourceConfirmed:sourceConfirmed===true, sourceConfirmation };
     this.entries.push(entry);
     try { await this.persist(entry); } catch (error) { entry.pinned = true; this.emit("source-retained", { source: entry.file, reason: `journal-write-failed: ${error.message}` }); }
     return entry;
@@ -94,7 +94,7 @@ class ReplaySourceHistory {
   async assertUnchanged(entries) {
     for (const entry of entries) {
       const stat = await fs.promises.lstat(entry.file), real = await fs.promises.realpath(entry.file);
-      if (!stat.isFile() || stat.size !== entry.stat.size || stat.mtimeMs !== entry.stat.mtimeMs || real.toLowerCase() !== path.resolve(entry.file).toLowerCase()) {
+      if (!stat.isFile() || ["size","mtimeMs","dev","ino","birthtimeMs"].some(key=>entry.stat[key]!==undefined && stat[key]!==entry.stat[key]) || real.toLowerCase() !== path.resolve(entry.file).toLowerCase()) {
         entry.pinned = true;
         throw failure("A retained GPU replay was replaced or modified; it will not be joined or deleted.", "replay-source-changed");
       }
@@ -117,7 +117,7 @@ class ReplaySourceHistory {
           await fs.promises.unlink(entry.file);
         }
         this.entries.splice(this.entries.indexOf(entry), 1);
-        if(entry.sourceConfirmed) this.emit("source-removed", { source: entry.file, reason: force ? "controller-stopped" : "history-no-longer-needed" });
+        if(entry.sourceConfirmed) this.emit("source-removed", { source: entry.file, reason: force ? "controller-stopped" : "history-no-longer-needed", sourceConfirmation: entry.sourceConfirmation });
         else this.emit("source-retained", {source:entry.file,reason:"ownership-unconfirmed",retired:true});
         if (this.root) await fs.promises.rm(path.join(this.root, `source-${entry.id}.json`), { force: true }).catch(error=>this.emit("recovery",{source:entry.file,reason:`Source history retired, but its diagnostic journal could not be removed: ${error.message}`}));
       } catch (error) { entry.pinned = true; this.emit("source-retained", { source: entry.file, reason: error.message }); }

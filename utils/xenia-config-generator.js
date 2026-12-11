@@ -797,6 +797,7 @@ function generateConfigFromGpd(gpdPath, configsDir, options = {}) {
         schemaDir,
       });
     }
+    require("./achievement-groups").notifyGenerated(existing.filePath, { regenerated: schemaUpdated, bootMode: options.bootMode });
     return {
       ...merged,
       configPath: existing.filePath,
@@ -814,6 +815,7 @@ function generateConfigFromGpd(gpdPath, configsDir, options = {}) {
     filePath: configPath,
     schemaDir,
   });
+  require("./achievement-groups").notifyGenerated(configPath, { created: true, bootMode: options.bootMode });
   return {
     ...payload,
     configPath,

@@ -15,19 +15,17 @@ function availableLanguages(html, baseUrl, langMap, requested) {
       if (key && key !== "english" && !suffix.includes("/")) found.set(key, url.href);
     } catch {}
   }
-  // Some older pages omit the language list. Retain bounded support for the
-  // existing supported language map, never guess another game's URL.
-  if (!found.size) for (const key of requested) if (key !== "english" && langMap[key]) {
-    found.set(key, baseUrl + encodeURIComponent(langMap[key]) + "/");
-  }
+  // Only advertised languages belong to this list. Missing translations use
+  // the application's English fallback instead of speculative page requests.
   return found;
 }
-async function loadPlatinumLanguages({ html, baseUrl, baseItems, achievements, langMap, requested, loadPage, extract, logger }) {
+async function loadPlatinumLanguages({ html, baseUrl, baseItems, achievements, langMap, requested, loadPage, extract, logger, selectedOnly = false }) {
   const candidates = baseItems.filter(tier), target = achievements.filter(tier);
   const languages = availableLanguages(html, baseUrl, langMap, requested);
   const status = { version: 1, available: ["english", ...languages.keys()], loaded: ["english"], failed: [] };
   if (candidates.length !== 1 || target.length !== 1) return status;
   for (const [lang, url] of languages) {
+    if (selectedOnly && !requested.includes(lang)) continue;
     try {
       logger?.info("exophase:lang:load", { lang, url, purpose: "platinum" });
       const { html } = await loadPage(url), items = extract(html, url), translated = items.filter(tier);
@@ -44,6 +42,7 @@ async function loadPlatinumLanguages({ html, baseUrl, baseItems, achievements, l
       target[0].descriptions[lang] = match.description;
       status.loaded.push(lang);
     } catch (error) {
+      if (error.statusCode === 429 || error.awardsAccessDenied) throw error;
       status.failed.push(lang);
       logger?.warn("exophase:lang:failed", { lang, url, purpose: "platinum", error: error.message });
     }

@@ -76,10 +76,24 @@ function metadata(root, options = {}) {
 }
 
 function detectGame(root, options = {}) {
+  if (require("./larp-achievements").isLauncherRoot(root)) return require("./larp-achievements").detectGame(root, options);
   const names = fs.readdirSync(root);
   const executable = names.find((name) => /^(?:Link['’]?s Awakening DX HD|LADXHD)\.exe$/i.test(name));
   if (!executable || !fs.existsSync(path.join(root, "Data", "Languages", "achieve_eng.lng")) ||
-      !fs.existsSync(path.join(root, "Data", "Achievements", "achievement0.png"))) return null;
+      !fs.existsSync(path.join(root, "Data", "Achievements", "achievement0.png"))) {
+    if (options.skipRecompLauncher) return null;
+    const launcher = require("./recomp-launcher-installation"), found = [];
+    for (const context of launcher.read(root, options).contexts) {
+      const candidates = [path.dirname(context.executable), ...launcher.gameDirectories(context, options), ...context.paths.data];
+      for (const directory of candidates) {
+        if (launcher.same(directory, root) || !launcher.allowed(directory, options) || !fs.existsSync(directory) || !fs.statSync(directory).isDirectory()) continue;
+        const game = detectGame(directory, { ...options, skipRecompLauncher: true });
+        if (game && game.appid === GAME_ID && !found.some(other => samePath(other.installRoot, game.installRoot))) found.push(game);
+      }
+    }
+    if (found.length > 1) throw new Error("Multiple declared PC Ports installations; select an individual game folder");
+    return found[0] || null;
+  }
   for (const directory of [path.join(root, "Data"), path.join(root, "Data", "Achievements")]) {
     if (fs.lstatSync(directory).isSymbolicLink() || options.isBlocked?.(directory)) return null;
   }
@@ -91,7 +105,7 @@ function detectGame(root, options = {}) {
 }
 
 async function discoverGames(root, options = {}) {
-  const queue = [{ directory: path.resolve(root), depth: 0 }], games = [], errors = [];
+  const queue = [{ directory: path.resolve(root), depth: 0 }], games = [], errors = [], roots = [];
   let visited = 0;
   while (queue.length && visited++ < 400) {
     if (visited % 32 === 0) await new Promise((resolve) => setImmediate(resolve));
@@ -99,6 +113,7 @@ async function discoverGames(root, options = {}) {
     if (options.isBlocked?.(directory)) continue;
     try {
       if (fs.lstatSync(directory).isSymbolicLink()) continue;
+      if (require("./larp-achievements").isLauncherRoot(directory)) roots.push(directory);
       const game = detectGame(directory, options);
       if (game) { games.push(game); continue; }
       if (depth >= 3) continue;
@@ -107,12 +122,14 @@ async function discoverGames(root, options = {}) {
           queue.push({ directory: path.join(directory, entry.name), depth: depth + 1 });
         }
       }
-    } catch (error) { errors.push({ root: directory, error: error.message }); }
+    } catch (error) { errors.push({ root: directory,
+      code: roots.includes(directory) && !String(error.code || "").startsWith("LARP_") ? "LARP_SETUP_PENDING" : error.code, error: error.message }); }
   }
-  return { games, errors, truncated: queue.length > 0 };
+  return { games, errors, roots, truncated: queue.length > 0 };
 }
 
 function fingerprint(game) {
+  if (game.provider === "larp-achievements") return require("./larp-achievements").fingerprint(game);
   const files = [...languageFiles(game.installRoot).map((entry) => entry.file),
     ...fs.readdirSync(path.join(game.installRoot, "Data", "Achievements")).filter((name) => /^achievement\d+\.png$/i.test(name))
       .map((name) => path.join(game.installRoot, "Data", "Achievements", name))];
@@ -147,6 +164,7 @@ function readSnapshot(file, previous = {}, options = {}) {
 }
 
 function loadConfigSnapshot(config, previous = {}) {
+  if (require("./larp-achievements").isConfig(config)) return require("./larp-achievements").loadConfigSnapshot(config, previous);
   let names;
   try { names = JSON.parse(fs.readFileSync(path.join(config.config_path, "achievements.json"), "utf8")).map((entry) => entry.name); }
   catch (error) { return { valid: false, snapshot: previous, error: error.message }; }
@@ -160,6 +178,7 @@ function changedWrite(file, value) {
 }
 
 async function generateConfig(game, configsDir, options = {}) {
+  if (game.provider === "larp-achievements") return require("./larp-achievements").generateConfig(game, configsDir, options);
   if (options.isCancelled?.()) throw new Error("PC port generation cancelled");
   fs.mkdirSync(configsDir, { recursive: true });
   const existing = fs.readdirSync(configsDir).filter((file) => file.endsWith(".json")).map((file) => {

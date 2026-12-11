@@ -159,8 +159,72 @@ async function catalogMetadata(game, schemaDir) {
   return { schema, title: data.title || game.title, source: "catalog" };
 }
 
+function tomlMetadataOverrides(game, exports, schemaDir) {
+  const overrides = [];
+  for (const file of exports.filter((file) => /\.toml$/i.test(file))) {
+    const metadata = readMetadataFile(file), doc = metadata.doc;
+    if (metadata.titleId && metadata.titleId !== game.titleId) throw new Error("TOML metadata TitleID mismatch");
+    const language = XLLN_LANGUAGE_BY_ID[metadata.language];
+    if (!language) throw new Error("Unsupported Xbox metadata language");
+    if (!Array.isArray(doc.achievements)) throw new Error("Missing [[achievements]] metadata");
+    for (const entry of doc.achievements) {
+      const id = achievementId(entry.id), points = Number(entry.gamerscore || 0);
+      if (!Number.isSafeInteger(points) || points < 0 || points > 0xffffffff || typeof entry.label !== "string") throw new Error(`Invalid achievement metadata ${id}`);
+      if (entry.flags !== undefined && (!Number.isSafeInteger(Number(entry.flags)) || Number(entry.flags) < 0 || Number(entry.flags) > 0xffffffff)) throw new Error(`Invalid achievement flags ${id}`);
+      let icon = imageFor(schemaDir, id);
+      if (entry.icon_path) {
+        const image = [inRoot(path.dirname(file), entry.icon_path), inRoot(game.installRoot, entry.icon_path)].find((candidate) => candidate && fs.existsSync(candidate)) || "";
+        const extension = path.extname(image).toLowerCase();
+        if (image && [".png", ".jpg", ".jpeg", ".webp"].includes(extension) && fs.existsSync(image)) icon = imageFor(schemaDir, id, bounded(image, 8 * 1024 * 1024), extension);
+      }
+      if (!entry.label) throw new Error(`Missing achievement label ${id}`);
+      overrides.push({ name: id, displayName: { [language]: entry.label }, description: { [language]: entry.description || "" },
+        lockedDescription: { [language]: entry.unachieved_description || entry.description || "" },
+        ...(entry.flags === undefined ? {} : { hidden: Number(entry.flags) & 8 ? 0 : 1 }),
+        gamerscore: points, points, icon, icon_gray: icon, imageId: Number(entry.image_id || 0), x360_recomp_origin: "metadata" });
+    }
+  }
+  return overrides;
+}
+
 async function loadMetadata(game, schemaDir, logger, options = {}) {
   let result, pending = [];
+  if (game.adapter === "cogbox") {
+    const cogbox = require("./x360-recomp-cogbox");
+    const file = (game.metadataPaths || []).find(file => path.basename(file).toLowerCase() === "catalog.txt");
+    if (file) {
+      try {
+        if (!cogbox.allowed(file, options.isBlocked)) throw new Error("Excluded or linked COGBox catalog");
+        const catalog = cogbox.parseCatalog(file, game.titleId);
+        const language = XLLN_LANGUAGE_BY_ID[catalog.language];
+        if (!language) throw new Error("Unsupported COGBox catalog language");
+        result = { title: catalog.title, source: "cogbox", schema: catalog.achievements.map(entry => {
+          const image = cogbox.child(cogbox.child(path.dirname(file), "icons"), `${entry.id}.png`);
+          let icon = imageFor(schemaDir, entry.id);
+          try {
+            if (cogbox.allowed(image, options.isBlocked) && fs.existsSync(image)) {
+              const bytes = bounded(image, 8 * 1024 * 1024);
+              if (bytes.length < 33 || !bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) ||
+                  !bytes.subarray(-12).equals(Buffer.from([0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]))) throw new Error("Incomplete or invalid COGBox PNG");
+              icon = imageFor(schemaDir, entry.id, bytes);
+            }
+          } catch (error) {
+            // An optional picture must not discard the port's authoritative
+            // texts/list. Keep an existing icon or let icon recovery retry it.
+            pending.push({ source: "icons", ids: [entry.id], error: error.message });
+            logger?.info("x360recomp:cogbox:icon-pending", { appid: game.titleId, id: entry.id, error: error.message });
+          }
+          return { name: entry.id, displayName: { [language]: entry.label }, description: { [language]: entry.description },
+            lockedDescription: { [language]: entry.unachieved }, hidden: entry.flags & 8 ? 0 : 1,
+            gamerscore: entry.gamerscore, points: entry.gamerscore, imageId: entry.imageId,
+            icon, icon_gray: icon, x360_recomp_origin: "cogbox" };
+        }) };
+      } catch (error) {
+        pending.push({ source: "cogbox", file, error: error.message });
+        logger?.warn("x360recomp:cogbox:catalog-pending", { appid: game.titleId, error: error.message });
+      }
+    }
+  }
   const needsJsonIcons = () => result && ["json", "metadata-json"].includes(result.source) && result.schema.some((entry) => !entry.icon);
   const manifestFile = (game.metadataPaths || []).find((file) => path.basename(file).toLowerCase() === MANIFEST_NAME);
   const manifest = manifestFile ? readManifest(manifestFile) : null;
@@ -223,6 +287,11 @@ async function loadMetadata(game, schemaDir, logger, options = {}) {
       break;
     } catch (error) { pending.push({ file, error: error.message }); }
   }
+  const localToml = game.adapter === "evac" ? tomlMetadataOverrides(game, exports, schemaDir) : null;
+  if (!result && localToml?.length) {
+    result = { schema: [], title: game.title, source: "metadata" };
+    logger?.info("x360recomp:evac:local-metadata", { appid: game.titleId, count: localToml.length });
+  }
   if ((!result || needsJsonIcons()) && game.xexPath) {
     try {
       const extracted = await loadXexSpa(game.xexPath, game.titleId, schemaDir, logger, options);
@@ -237,30 +306,7 @@ async function loadMetadata(game, schemaDir, logger, options = {}) {
         source: "xex", code: error.code || "XEX_DECODE", error: error.message });
     }
   }
-  const overrides = [];
-  for (const file of exports.filter((file) => /\.toml$/i.test(file))) {
-    const metadata = readMetadataFile(file), doc = metadata.doc;
-    if (metadata.titleId && metadata.titleId !== game.titleId) throw new Error("TOML metadata TitleID mismatch");
-    const language = XLLN_LANGUAGE_BY_ID[metadata.language];
-    if (!language) throw new Error("Unsupported Xbox metadata language");
-    if (!Array.isArray(doc.achievements)) throw new Error("Missing [[achievements]] metadata");
-    for (const entry of doc.achievements) {
-      const id = achievementId(entry.id), points = Number(entry.gamerscore || 0);
-      if (!Number.isSafeInteger(points) || points < 0 || points > 0xffffffff || typeof entry.label !== "string") throw new Error(`Invalid achievement metadata ${id}`);
-      if (entry.flags !== undefined && (!Number.isSafeInteger(Number(entry.flags)) || Number(entry.flags) < 0 || Number(entry.flags) > 0xffffffff)) throw new Error(`Invalid achievement flags ${id}`);
-      let icon = imageFor(schemaDir, id);
-      if (entry.icon_path) {
-        const image = [inRoot(path.dirname(file), entry.icon_path), inRoot(game.installRoot, entry.icon_path)].find((candidate) => candidate && fs.existsSync(candidate)) || "";
-        const extension = path.extname(image).toLowerCase();
-        if (image && [".png", ".jpg", ".jpeg", ".webp"].includes(extension) && fs.existsSync(image)) icon = imageFor(schemaDir, id, bounded(image, 8 * 1024 * 1024), extension);
-      }
-      if (!entry.label) throw new Error(`Missing achievement label ${id}`);
-      overrides.push({ name: id, displayName: { [language]: entry.label }, description: { [language]: entry.description || "" },
-        lockedDescription: { [language]: entry.unachieved_description || entry.description || "" },
-        ...(entry.flags === undefined ? {} : { hidden: Number(entry.flags) & 8 ? 0 : 1 }),
-        gamerscore: points, points, icon, icon_gray: icon, imageId: Number(entry.image_id || 0), x360_recomp_origin: "metadata" });
-    }
-  }
+  const overrides = localToml || tomlMetadataOverrides(game, exports, schemaDir);
   if (!result) {
     try { result = await catalogMetadata(game, schemaDir); }
     catch (error) {

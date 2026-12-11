@@ -1,17 +1,18 @@
 "use strict";
+const { integrationPlatform } = require("./config-platform-groups");
 
 // Native identifiers stay in their platform namespace. Collection product
 // IDs are presentation identities only, never replacements for subgame IDs.
 function steamId(config) {
-  const platform = String(config.platform || "").toLowerCase();
+  const platform = integrationPlatform(config);
   const value = ["steam", "steam-official", "markerpatch", "madnesspatch"].includes(platform)
-    ? config.appid : config.steamAppId || config.steam_appid || config.steam_app_id;
+    ? config.appid : platform === "xlive-steamworks" ? config.xls_steam_appid : config.steamAppId || config.steam_appid || config.steam_app_id;
   return /^\d+$/.test(String(value || "")) ? String(value) : "";
 }
 function gamesDbSources(config) {
-  const platform = String(config.platform || "").toLowerCase(), appid = String(config.appid || "");
+  const platform = integrationPlatform(config), appid = String(config.appid || "");
   let provider = "", ids = [];
-  if (["steam", "steam-official", "markerpatch", "madnesspatch"].includes(platform)) { provider = "steam"; ids = [steamId(config)]; }
+  if (["steam", "steam-official", "markerpatch", "madnesspatch", "xlive-steamworks"].includes(platform)) { provider = "steam"; ids = [steamId(config)]; }
   else if (["gog", "gog-official"].includes(platform)) { provider = "gog"; ids = [/^\d+$/.test(appid) ? appid : ""]; }
   else if (["epic", "epic-official"].includes(platform)) { provider = "epic"; ids = [config.epic_app_name]; }
   else if (["uplay", "ubisoft-official"].includes(platform)) { provider = "uplay"; ids = [/^\d+$/.test(appid) ? appid : ""]; }

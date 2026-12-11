@@ -1,0 +1,3 @@
+tools/schema_parse*.zip -text
+tools/schema_parse*.tar.gz -text
+.github/workflows/*.yml text eol=lf

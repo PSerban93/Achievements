@@ -1,0 +1,13 @@
+{
+  "platform": "linux",
+  "arch": "x64",
+  "sourceRepository": "https://github.com/kochetov2000/Achievements",
+  "sourceCommit": "1458349b46e795498f2ee843a6f25718f86b9173",
+  "sourcePath": "tools/schema_parse_linux.tar.gz",
+  "archive": "schema_parse_linux.tar.gz",
+  "sha256": "32d4343ceb60dde3df2dcdc3f71d3124e3ea1dc4c7c472cb7f2466a7631e2d88",
+  "executable": "generate_emu_config",
+  "executableSha256": "f74c83eff44db67084c8daefee608106c7f579684401a2bdde47822164202306",
+  "format": "ELF64 little-endian x86-64",
+  "notes": "Archive copied unchanged from the identified fork revision. Bundled README and third-party notices are preserved. Native execution and host library requirements must be validated on Linux."
+}

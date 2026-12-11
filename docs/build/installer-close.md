@@ -23,26 +23,12 @@ The hook checks that the upstream macro exists at compile time. Review the
 override when upgrading electron-builder; do not patch `node_modules` manually.
 See the official [custom NSIS script documentation](https://www.electron.build/nsis/).
 
-## Verification
+## Maintenance
 
-Run `npm run verify:installer-close` on Windows with Electron installed and the
-electron-builder NSIS toolset already cached (a previous Windows build downloads
-it). The suite compiles temporary NSIS probes with the actual upstream macros and
-project hook. They run without elevation and target a uniquely named copy of
-Electron in an isolated temporary directory, never `Achievements.exe` or the
-development `electron.exe`. Test windows are transparent, do not activate, and
-use an isolated profile. No application installer/uninstaller is run and no
-installation registry entries are written.
+Build scripts retain the required artifact and signature checks.
 
-The runtime cases reproduce the original all-users fallback defect, then check
-the corrected hidden/window close-to-tray paths, normal close, current-user
-fallback, PowerShell and already-closed state. They also verify register/stack
-preservation. A separate compile check covers the uninstaller macro context;
-that uninstaller is not executed. Scripts, tiny probes and `report.json` remain
-in the printed temporary directory; the large copied Electron runtime is removed
-after success.
-
-The baseline case deliberately expects the installed upstream bug. If a future
-electron-builder version repairs it, review and remove/adapt the override rather
-than weakening the baseline check. This suite is isolated process behavior
-evidence, not a full signed-installer upgrade of a real installed application.
+When upgrading electron-builder, inspect its `KILL_PROCESS` macro and review this
+override. Validate normal close, close-to-tray, current-user/all-users fallback,
+PowerShell availability, Retry/Cancel and the uninstaller compilation context.
+Also verify NSIS register/stack preservation. If upstream fixes the defect,
+remove or adapt the override instead of preserving an obsolete workaround.

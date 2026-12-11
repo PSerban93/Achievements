@@ -1,9 +1,10 @@
+const { groupPlatform } = require("./config-platform-groups");
 function normalizeAppId(value) {
   return String(value || "").trim().toLowerCase();
 }
 
 function normalizePlatform(value) {
-  return String(value || "").trim().toLowerCase();
+  return groupPlatform(value);
 }
 
 function normalizeConfigName(value) {

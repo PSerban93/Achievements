@@ -1,0 +1,94 @@
+name: Prepare release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Existing v<version> tag for a public draft; leave empty for build-only artifacts"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prepare-release-${{ inputs.release_tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    if: github.event_name == 'workflow_dispatch' || (github.repository == 'PSerban93/Achievements' && github.event.repository.private == false)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      ref: ${{ steps.inputs.outputs.ref }}
+      tag: ${{ steps.inputs.outputs.tag }}
+      publish_draft: ${{ steps.inputs.outputs.publish_draft }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+      - name: Validate source, version and native runtime inputs
+        id: inputs
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.release_tag || '' }}
+          RELEASE_REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+        run: node build/release-preflight.js
+
+  linux:
+    needs: preflight
+    uses: ./.github/workflows/linux-package.yml
+    with:
+      ref: ${{ needs.preflight.outputs.ref }}
+
+  macos:
+    needs: preflight
+    uses: ./.github/workflows/macos-package.yml
+    with:
+      ref: ${{ needs.preflight.outputs.ref }}
+    secrets: inherit
+
+  draft:
+    name: Attach verified packages to a draft
+    needs: [preflight, linux, macos]
+    if: needs.preflight.outputs.publish_draft == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+      RELEASE_COMMIT: ${{ needs.preflight.outputs.ref }}
+      RELEASE_REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.preflight.outputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+          cache: npm
+      - name: Set temporary release directories
+        run: |
+          echo "RELEASE_INPUT=$RUNNER_TEMP/release-input" >> "$GITHUB_ENV"
+          echo "RELEASE_OUTPUT=$RUNNER_TEMP/release-assets" >> "$GITHUB_ENV"
+      - name: Install release tooling without running package scripts
+        run: npm ci --ignore-scripts --include=dev --omit=optional --no-audit --no-fund
+      - name: Download packages only from this run
+        run: |
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name Achievements-linux-x64 --dir "$RELEASE_INPUT/linux"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name Achievements-Decky --dir "$RELEASE_INPUT/linux"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name Achievements-macos-x64 --dir "$RELEASE_INPUT/macos-x64"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name Achievements-macos-arm64 --dir "$RELEASE_INPUT/macos-arm64"
+      - name: Verify hashes, combine update metadata and prepare draft
+        run: node build/prepare-release-draft.js

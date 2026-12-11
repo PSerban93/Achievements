@@ -19,7 +19,7 @@ function argumentPaths(input, base, options = {}) {
     // Quotes embedded in --key="value" would also reach the executable via
     // Play. Reject that ambiguous form instead of monitoring a different path.
     const value = typeof raw === "string" && raw && !raw.startsWith("--") && !/"/.test(raw) &&
-      !/^[a-z]+:\/\//i.test(raw) && path.resolve(base, raw);
+      !/^[a-z]+:\/\//i.test(raw) && (process.platform === "win32" ? path.resolve(base, raw) : require("./x360-recomp-cogbox").literalPath(raw, base));
     if (!value) throw new Error(`Unresolved launch ${match[1]}`);
     runtime[match[1].toLowerCase()] = value;
   }
@@ -44,7 +44,10 @@ function expandPath(value, base, options = {}, variables = {}) {
   text = text.replace(/%([a-z_][a-z0-9_]*)%/gi, (match, name) => env[name.toUpperCase()] || match);
   // Never evaluate expressions, substitutions, arbitrary shell variables or commands.
   if (/[%$`\r\n\x00]/.test(text) || /^[a-z]+:\/\//i.test(text)) return "";
-  return path.resolve(base, text);
+  // Expanding %~dp0 in a batch file produces an absolute host path followed
+  // by Windows separators. Normalize those only for Windows batch syntax.
+  if (process.platform !== "win32" && options.windowsPaths) text = text.replace(/\\/g, "/");
+  return process.platform === "win32" ? path.resolve(base, text) : require("./x360-recomp-cogbox").literalPath(text, base);
 }
 
 function collectPaths(doc) {
@@ -81,7 +84,7 @@ function runtimePaths(file) {
 
 function launcherPaths(file, options) {
   const base = path.dirname(file), variables = {}, found = [];
-  options = { ...options, scriptRoot: base };
+  options = { ...options, scriptRoot: base, windowsPaths: /\.(?:bat|cmd)$/i.test(file) };
   let cwd = base, uncertain = false;
   const text = readStateText(file);
   if (text.length > 128 * 1024) throw new Error("Oversized recomp launcher");

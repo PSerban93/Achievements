@@ -9,10 +9,18 @@ const sharedHost = /^(?:UniverseLANServer(?:64)?|cmd|powershell|pwsh|conhost|exp
 
 function gameProcessName(executable) {
   const name = path.win32.basename(String(executable || "").trim());
+  if (process.platform !== "win32" && name && (!path.extname(name) || /\.(?:x86_64|x86|bin)$/i.test(name)) && !/^(?:wine(?:64)?|wineserver|steam|bash|sh|python\d*|env)$/i.test(name)) return name;
   return /\.exe$/i.test(name) && !coldClient.test(name) && !sharedHost.test(name) ? name : "";
 }
 
 async function resolveGameProcessName(executable) {
+  if (process.platform === "darwin" && /\.app$/i.test(executable)) {
+    const file = await require("./macos-bundle").bundleExecutable(executable);
+    return file ? path.basename(file) : "";
+  }
+  if (process.platform === "darwin" && await require("./posix-executable-finder").executableKind(executable, "darwin") === "native") {
+    return path.basename(executable);
+  }
   const name = gameProcessName(executable);
   if (name) return name;
   if (!coldClient.test(path.win32.basename(String(executable || "")))) return "";

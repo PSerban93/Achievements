@@ -48,6 +48,9 @@ let inflight = false;
 let lastSnapshot = [];
 let lastUpdated = 0;
 let lastError = null;
+let linuxPollWarningAt = 0;
+let linuxPollFailureStarted = 0;
+let linuxPollFailures = 0;
 const subscribers = new Set();
 const processByPid = new Map();
 let eventWatcher = null;
@@ -108,6 +111,10 @@ function normalizeProcessEntry(entry) {
     pid: Math.floor(pid),
     name,
   };
+  for (const field of ["path", "cwd", "winePrefix", "steamAppId"]) {
+    if (typeof entry[field] === "string" && entry[field]) normalized[field] = entry[field];
+  }
+  if (entry.startTime instanceof Date && Number.isFinite(entry.startTime.getTime())) normalized.startTime = entry.startTime.getTime();
   const ppid = Number(entry.ppid ?? entry.parentPid ?? 0);
   if (Number.isFinite(ppid) && ppid > 0) {
     normalized.ppid = Math.floor(ppid);
@@ -204,7 +211,9 @@ function updateSnapshotMapFromList(list) {
       if (
         String(prev.name || "") !== String(next.name || "") ||
         String(prev.cmd || "") !== String(next.cmd || "") ||
-        Number(prev.ppid || 0) !== Number(next.ppid || 0)
+        Number(prev.ppid || 0) !== Number(next.ppid || 0) ||
+        (process.platform === "linux" && ["path", "cwd", "winePrefix", "steamAppId", "startTime"]
+          .some(field => prev[field] !== next[field]))
       ) {
         changed = true;
         break;
@@ -269,6 +278,16 @@ async function tick(source = "poll", forceEmit = false) {
     const list = await fetchProcesses();
     if (!pollerEnabled || generation !== runGeneration) return;
     const changed = updateSnapshotMapFromList(list);
+    if (process.platform === "linux" && linuxPollFailures) {
+      appLogger.info("platform:processes:recovered", {
+        failures: linuxPollFailures,
+        elapsedMs: Date.now() - linuxPollFailureStarted,
+        processes: processByPid.size,
+      });
+      linuxPollFailures = 0;
+      linuxPollFailureStarted = 0;
+      linuxPollWarningAt = 0;
+    }
     if (changed || forceEmit || !lastUpdated) {
       clearEventSnapshotTimer();
       emitSnapshot({ source });
@@ -277,6 +296,20 @@ async function tick(source = "poll", forceEmit = false) {
     }
   } catch (err) {
     if (pollerEnabled && generation === runGeneration) {
+      if (process.platform === "linux") {
+        const now = Date.now();
+        if (!linuxPollFailures) linuxPollFailureStarted = now;
+        linuxPollFailures++;
+        if (linuxPollFailures === 1 || now - linuxPollWarningAt >= 60_000) {
+          linuxPollWarningAt = now;
+          appLogger.warn("platform:processes:unavailable", {
+            code: String(err?.code || ""),
+            error: String(err?.message || err).slice(0, 500),
+            failures: linuxPollFailures,
+            retryMs: pollIntervalMs,
+          });
+        }
+      }
       lastError = err;
     }
   } finally {
@@ -584,6 +617,9 @@ function stop() {
   lastSnapshot = [];
   lastUpdated = 0;
   lastError = null;
+  linuxPollWarningAt = 0;
+  linuxPollFailureStarted = 0;
+  linuxPollFailures = 0;
 }
 
 function subscribe(callback) {

@@ -9,7 +9,7 @@ const { promisify } = require("util");
 const { normalizeProcessNameList, normalizeProcessNameValue } = require("./process-name-utils");
 const { gameProcessName } = require("./game-launch-process");
 const run = promisify(execFile);
-const key = (p) => path.resolve(p).toLowerCase();
+const key = (p) => process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p);
 const inside = (root, p) => key(p) === key(root) || key(p).startsWith(key(root) + path.sep);
 const clean = (s) => String(s || "").toLowerCase().replace(/\([^)]*\)|\[\d+\]|™|®/g, "").replace(/[^\p{L}\p{N}]/gu, "");
 // Crash can be part of the game's own name. Exclude crash-reporting tools,
@@ -270,8 +270,15 @@ async function launcherFor(root, files, original, c, io) {
 }
 
 async function findExecutable(c, options = {}) {
-  if (String(c.executable || "").trim()) return { status: "existing", candidates: [] };
+  if (String(c.executable || "").trim()) {
+    if (options.repairExisting && supported(c) && ["win32", "darwin"].includes(process.platform))
+      return require("./configured-executable-finder").findConfiguredExecutable(c, { ...options, platform: process.platform });
+    if (process.platform === "linux" && options.repairExisting && /\.exe$/i.test(String(c.executable).trim()))
+      return require("./posix-executable-finder").findExecutable(c, options);
+    return { status: "existing", candidates: [] };
+  }
   if (!supported(c)) return { status: "unsupported", candidates: [] };
+  if (process.platform !== "win32") return require("./posix-executable-finder").findExecutable(c, options);
   const context = options.context || createSearchContext(options), metadata = options.metadata || {};
   context.startSearch();
   const measure = (name, action) => context.measure ? context.measure(name, action) : action();
@@ -534,14 +541,39 @@ function preferredCandidate(config, rows, oneInstallation) {
 }
 
 function applyCandidate(c, candidate) {
-  if (!candidate || String(c.executable || "").trim()) return false;
+  if (!candidate) return false;
+  if (String(c.executable || "").trim()) {
+    if (!candidate.launchContextOnly || candidate.executable !== String(c.executable).trim()) return false;
+    const before = JSON.stringify(c);
+    if (process.platform === "linux") {
+      if (!candidate.lutris_profile) return false;
+      if (candidate.wine_prefix) c.wine_prefix = candidate.wine_prefix;
+      c.lutris_profile = candidate.lutris_profile;
+    } else if (["win32", "darwin"].includes(process.platform) && candidate.source === "configured-executable") {
+      if (candidate.process_name !== undefined && (process.platform === "darwin" && candidate.replaceProcessName || !normalizeProcessNameList(c.process_name, { splitString: true }).length))
+        c.process_name = normalizeProcessNameValue(candidate.process_name, { splitString: true });
+      if (process.platform === "darwin" && candidate.clearWinePrefix) delete c.wine_prefix;
+      if (!String(c.working_directory || "").trim() && candidate.working_directory) c.working_directory = candidate.working_directory;
+    } else return false;
+    return before !== JSON.stringify(c);
+  }
   c.executable = candidate.executable;
+  if (process.platform !== "win32" && candidate.wine_prefix) c.wine_prefix = candidate.wine_prefix;
+  if (process.platform === "linux") {
+    if (candidate.kind === "native") delete c.wine_prefix;
+    c.lutris_profile = candidate.lutris_profile || "";
+  }
   // Only recognised AE launchers own the argument field. Keep all existing
   // game processes and add the discovered one without tracking launch scripts.
   if (candidate.ownsArguments) c.arguments = candidate.arguments;
   else if (!String(c.arguments || "").trim() && candidate.arguments) c.arguments = candidate.arguments;
-  const processes = normalizeProcessNameList(candidate.process_name, { splitString: true }).filter(gameProcessName);
-  if (processes.length) c.process_name = normalizeProcessNameValue([c.process_name, processes], { splitString: true });
+  const macNative = process.platform === "darwin" && ["native", "bundle"].includes(candidate.kind);
+  const processes = normalizeProcessNameList(candidate.process_name, { splitString: true }).filter(name => macNative || gameProcessName(name));
+  if (processes.length) c.process_name = normalizeProcessNameValue([
+    macNative ? normalizeProcessNameList(c.process_name, { splitString: true }).filter(name => !/\.(?:exe|app)$/i.test(name)) : c.process_name,
+    processes,
+  ], { splitString: true });
+  if (macNative) delete c.wine_prefix;
   if (!c.working_directory) c.working_directory = candidate.working_directory;
   return true;
 }
@@ -557,6 +589,10 @@ function logAutomaticFailure(config, result, error) {
   } catch {} // Diagnostic logging must not affect schema generation.
 }
 async function autoFindExecutable(c, metadata = {}) {
+  if (process.platform === "darwin" && String(c.executable || "").trim()) {
+    try { return await require("./macos-process-identity").repair(c, { allowDiscovery: false }); }
+    catch { return false; }
+  }
   if (String(c.executable || "").trim() || !supported(c)) return false;
   // Concurrent schema jobs may share caches, never mutable per-search limits.
   const pending = automaticQueue.then(async () => {

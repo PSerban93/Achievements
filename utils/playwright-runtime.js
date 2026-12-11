@@ -5,6 +5,7 @@ const fsp = require("fs/promises");
 const os = require("os");
 const path = require("path");
 const { spawn } = require("child_process");
+const { inheritBrowserArgs } = require("./browser-launch-policy");
 
 const hosts = new Set();
 process.once("exit", () => { for (const host of hosts) host.kill(); });
@@ -25,8 +26,8 @@ async function createContext(options, launchOptions) {
   const env = { ...process.env, ACHIEVEMENTS_BROWSER_HELPER: "1", ACHIEVEMENTS_BROWSER_PROFILE: profile };
   delete env.ELECTRON_RUN_AS_NODE;
   delete env.NODE_OPTIONS;
-  const args = (launchOptions.args || []).filter((arg) =>
-    !/^--(?:inspect|remote-debugging|user-data-dir|require|app)(?:[=-]|$)/i.test(arg));
+  const args = inheritBrowserArgs((launchOptions.args || []).filter((arg) =>
+    !/^--(?:inspect|remote-debugging|user-data-dir|require|app)(?:[=-]|$)/i.test(arg)));
   let child;
   try {
     child = spawn(resolveElectronExecutable(), [
@@ -109,7 +110,8 @@ async function createContext(options, launchOptions) {
         check();
       };
       const message = (value) => { if (value?.type === "ach-browser:ready") { ready = true; check(); } };
-      const failed = (error) => finish(error instanceof Error ? error : new Error("Electron browser failed to start"));
+      const failed = (error, signal) => finish(error instanceof Error ? error : new Error("Electron browser failed to start" +
+        (process.platform === "linux" ? ` (exit=${error ?? "unknown"}, signal=${signal || "none"})` : "")));
       child.stderr.on("data", data);
       child.on("message", message);
       child.once("error", failed);

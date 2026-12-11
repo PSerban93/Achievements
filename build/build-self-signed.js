@@ -1,6 +1,7 @@
 "use strict";
 
 const path = require("path");
+const fs = require("fs");
 const { build, Platform, Arch } = require("electron-builder");
 const { powershell, policy } = require("../utils/windows-code-signature");
 
@@ -30,7 +31,7 @@ async function main() {
       (outputIndex !== -1 && !args[outputIndex + 1])) throw new Error("Usage: build-self-signed.js [--dir] [--output directory]");
   process.env.ACHIEVEMENTS_SIGNING_MODE = "pinned";
   console.log(`Signing Windows artifacts as ${certificate.subject}, certificate SHA-256 ${certificate.pin}`);
-  await build({
+  const artifacts = await build({
     projectDir: path.resolve(__dirname, ".."),
     targets: Platform.WINDOWS.createTarget(directory ? "dir" : "nsis", Arch.x64),
     publish: "never",
@@ -43,6 +44,15 @@ async function main() {
           rfc3161TimeStampServer: "http://timestamp.digicert.com" } },
     },
   });
+  if (!directory && !artifacts.some(file => /\.exe$/i.test(file) && fs.existsSync(file))) {
+    throw new Error("Windows build finished without creating the NSIS installer.");
+  }
 }
 
-main().catch(error => { console.error(error.message); process.exitCode = 1; });
+main().catch(error => {
+  console.error(error.stack || error.message);
+  process.exitCode = 1;
+  // electron-builder's exit hooks can otherwise replace a failed build's code
+  // with zero, allowing subsequent npm verification steps to report success.
+  process.on("exit", () => { process.exitCode = 1; });
+});

@@ -14,9 +14,14 @@ logs/
 /docs/build/*
 !/docs/build/replay-media.md
 !/docs/build/installer-close.md
+!/docs/build/linux-recording.md
+!/docs/build/macos.md
+!/docs/build/releases.md
 /docs/internal/
 /native/**/target/
 /utils/vendor/replay-media/
+/utils/vendor/linux-recorder/
+/utils/vendor/linux-recorder.staging/
 # Automated tests and local test artifacts are not published.
 /tests/
 
@@ -27,3 +32,25 @@ logs/
 *.key
 *.password
 build/signing/
+
+# Local regression suites, diagnostic output and rejected patches.
+**/tests/
+**/__tests__/
+**/*.test.*
+**/*.spec.*
+/coverage/
+*.log
+*.jsonl
+*.rej
+
+# Local testing notes and Python-generated cache files.
+/TESTING.md
+**/__pycache__/
+**/.pytest_cache/
+*.pyc
+*.pyo
+
+# Generated macOS helpers and native build caches.
+# Keep distributable Schema Parse archives and provenance in tools/ eligible for Git.
+/.cache/macos-build/
+/utils/vendor/macos-native/

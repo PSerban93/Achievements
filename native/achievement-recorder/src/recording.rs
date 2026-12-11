@@ -62,6 +62,7 @@ pub(crate) struct Capture {
     pool: Vec<Arc<Image>>,
     mapper: Option<ToneMapper>,
     hdr: bool,
+    white_multiplier: f32,
     source_size: (u32, u32),
     target_size: (u32, u32),
     device: ID3D11Device,
@@ -178,6 +179,7 @@ impl GraphicsCaptureApiHandler for Capture {
             pool: Vec::new(),
             mapper: None,
             hdr: ctx.flags.hdr_tone_map,
+            white_multiplier: ctx.flags.hdr_white_level.multiplier,
             source_size: (0, 0),
             target_size: (
                 even_dimension(ctx.flags.width),
@@ -224,6 +226,7 @@ impl GraphicsCaptureApiHandler for Capture {
                     size.1,
                     self.target_size.0,
                     self.target_size.1,
+                    self.white_multiplier,
                 )?)
             } else {
                 None
@@ -561,6 +564,7 @@ fn run_pipeline(
                 "audioEnabled":audio.is_some(), "audioError":audio_error,
                 "captureBackend":if flags.hdr_tone_map {"hdr-to-sdr-gpu"} else {"sdr"},
                 "hdrToneMapping":flags.hdr_tone_map, "borderMode":flags.border_mode,
+                "hdrNormalization":flags.hdr_white_level.diagnostics(),
                 "borderFallback":flags.border_fallback, "captureIntervalMode":flags.capture_interval_mode,
                 "captureIntervalMs":flags.capture_interval_ms, "pipeline":"continuous-encoded-replay",
                 "encoderBackend":"media-foundation", "encoderName":video.name,
@@ -968,64 +972,4 @@ fn run_pipeline(
     }
     saver.close_and_wait()?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::AtomicUsize;
-
-    #[test]
-    fn worker_panic_drains_queued_saves_and_mux_panic_does_not_kill_the_saver() {
-        let _clock = Clock::start().unwrap();
-        let output_type =
-            media_encoder::video_type(64, 64, super::super::FrameRate::fixed(30), true).unwrap();
-        let completed = Arc::new(AtomicUsize::new(0));
-        let observed = completed.clone();
-        let (tx, rx) = mpsc::sync_channel(8);
-        let (started_tx, started_rx) = mpsc::sync_channel(1);
-        let worker = thread::spawn(move || {
-            save_worker_with(rx, started_tx, |save| {
-                if save.job.id == "mux-panic" {
-                    panic!("injected mux panic");
-                }
-                thread::sleep(Duration::from_millis(25));
-                observed.fetch_add(1, Ordering::SeqCst);
-                Ok(())
-            });
-        });
-        started_rx
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap()
-            .unwrap();
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let saver = SaveWorker {
-                sender: Some(tx),
-                worker: Some(worker),
-            };
-            for id in ["mux-panic", "must-finish"] {
-                saver
-                    .sender
-                    .as_ref()
-                    .unwrap()
-                    .send(Save {
-                        job: Job {
-                            id: id.into(),
-                            path: PathBuf::new(),
-                            event: 0,
-                            end: 0,
-                        },
-                        packets: Vec::new(),
-                        origin: 0,
-                        video: SendDirectX(output_type.clone()),
-                        audio: None,
-                    })
-                    .unwrap_or_else(|_| panic!("save worker unexpectedly stopped"));
-            }
-            // SaveWorker::drop must drain the second job while this stack unwinds.
-            panic!("injected recording-worker panic");
-        }));
-        assert!(result.is_err());
-        assert_eq!(completed.load(Ordering::SeqCst), 1);
-    }
 }

@@ -434,6 +434,11 @@ function updateSchemaFromPs4(schemaDir, parsed) {
       updated = true;
       changed += 1;
     }
+    for (const key of ["psn_groups_version", "psn_group_id", "psn_group_titles"]) {
+      if (JSON.stringify(existing[key]) !== JSON.stringify(inc[key])) {
+        existing[key] = inc[key]; updated = true; changed += 1;
+      }
+    }
     if (!String(existing.icon || "").trim() && inc.icon) {
       existing.icon = inc.icon;
       updated = true;
@@ -681,6 +686,7 @@ async function generateConfigFromPs4Dir(trophyDir, configsDir, options = {}) {
         userId: merged.shadps4_user_id || "",
       });
     }
+    require("./achievement-groups").notifyGenerated(existing.filePath, { regenerated: schemaUpdated, bootMode: options.bootMode });
     return {
       ...merged,
       configPath: existing.filePath,
@@ -698,6 +704,7 @@ async function generateConfigFromPs4Dir(trophyDir, configsDir, options = {}) {
     filePath: configPath,
     schemaDir,
   });
+  require("./achievement-groups").notifyGenerated(configPath, { created: true, bootMode: options.bootMode });
   return {
     ...payload,
     configPath,

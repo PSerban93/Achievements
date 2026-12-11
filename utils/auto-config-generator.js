@@ -63,6 +63,23 @@ const { watchGenerationProcess } = require("./generation-process-timeout");
 const { attachSchemaParseCoordinator, IPC_ENV: SCHEMA_PARSE_IPC_ENV } = require("./schema-parse-coordinator");
 let autoGenerationBlacklistHandler = null;
 let generatedConfigPlatinumHandler = null;
+let generatedConfigExecutableHandler = null;
+const { notifyGenerated: notifyGeneratedConfigAchievementGroups } = require("./achievement-groups");
+const generatedConfigEnrichment = require("./generated-config-enrichment").createGeneratedConfigEnrichment({
+  findExecutable: (config, metadata) => require("./game-executable-finder").autoFindExecutable(config, metadata),
+  onUpdated: (file, config) => generatedConfigExecutableHandler?.(file, config),
+  onReady: (file, details) => {
+    if (details.platinum) notifyGeneratedConfigPlatinum(file);
+    notifyGeneratedConfigAchievementGroups(file, details);
+  },
+  logger: { info: (...args) => autoConfigLogger.info(...args), warn: (...args) => autoConfigLogger.warn(...args) },
+});
+function configureGeneratedConfigExecutable(handler) { generatedConfigExecutableHandler = handler; }
+function isGeneratedConfigEnrichmentPending(file) { return generatedConfigEnrichment.hasPending(file); }
+function notifyGeneratedConfigEnrichment(file, details, opts = {}) {
+  if (opts.deferAchievementGroups) { opts.deferredConfigEnrichment?.set(path.resolve(file), details); return; }
+  void generatedConfigEnrichment.enqueue(file, { ...details, bootMode: opts.bootMode, generationId: opts.generationId });
+}
 function configureGeneratedConfigPlatinum(handler) {
   generatedConfigPlatinumHandler = typeof handler === "function" ? handler : null;
 }
@@ -410,6 +427,7 @@ function resolveExistingConfigSchemaInfo(config, appid = "") {
 }
 function normalizeSavePath(p) {
   if (!p) return "";
+  if (process.platform !== "win32") return path.normalize(String(p).trim()).replace(/[\\/]+$/g, "");
   return String(p)
     .trim()
     .replace(/[\\/]+/g, "\\")
@@ -550,6 +568,7 @@ async function generateGogOfficialConfigForProduct(
   outputDir,
   opts = {},
 ) {
+  opts = require("./platform-source-paths").sourceOptions(opts, opts.savePathOverride || opts.gogGameplayDbPath);
   const productId = String(appid || "").trim();
   if (!/^\d+$/.test(productId)) {
     autoConfigLogger.error("gog-official:invalid-product-id", {
@@ -560,11 +579,13 @@ async function generateGogOfficialConfigForProduct(
 
   const configVariantIndex = loadConfigVariantIndex(outputDir);
   const product = resolveGogGalaxyProductByProductId(productId, {
+    sourceContext: opts.sourceContext,
     storageDbPath: opts.storageDbPath,
   });
   const gogLaunchMetadata = resolveGogGalaxyLaunchMetadataByProductId(
     productId,
     {
+      sourceContext: opts.sourceContext,
       storageDbPath: opts.storageDbPath,
     },
   );
@@ -599,6 +620,7 @@ async function generateGogOfficialConfigForProduct(
   let resolvedEntry = null;
   if (!gameplayDbPath || !fs.existsSync(gameplayDbPath)) {
     resolvedEntry = resolveGogOfficialGameplayEntryForProduct(productId, {
+      sourceContext: opts.sourceContext,
       applicationsRoot: opts.applicationsRoot,
       storageDbPath: opts.storageDbPath,
       clientId,
@@ -631,7 +653,9 @@ async function generateGogOfficialConfigForProduct(
     `GOG ${productId}`;
   const defaultCfgName = `${resolvedBase} (GOG Official)`;
   const desiredFileBase = sanitizeFilename(defaultCfgName);
-  const targetInfo = existingVariant
+  const sourceTarget = require("./source-config-target").sourceConfigTarget({ outputDir, name: desiredFileBase, appid: productId,
+    platform: "gog-official", savePath: gameplayDir, context: opts.sourceContext });
+  const targetInfo = sourceTarget || (existingVariant
     ? {
         filePath: existingVariant.filePath,
         name: existingVariant.name || defaultCfgName,
@@ -641,7 +665,7 @@ async function generateGogOfficialConfigForProduct(
         filePath: path.join(outputDir, `${desiredFileBase}.json`),
         name: defaultCfgName,
         reused: false,
-      };
+      });
 
   const schemaBase = path.join(outputDir, "schema");
   const destSchemaDir = path.join(schemaBase, "gog-official", productId);
@@ -681,7 +705,12 @@ async function generateGogOfficialConfigForProduct(
     };
   }
 
+  const previousSchema = readJsonSafe(path.join(destSchemaDir, "achievements.json"));
   const schemaResult = await ensureGogOfficialSchema(productId, destSchemaDir, {
+    sourceContext: opts.sourceContext,
+    userDataDir,
+    schemaLanguages: resolveSchemaLanguagesForGenerator(opts.schemaLanguages),
+    skipLocalization: opts.bootMode === true && Array.isArray(previousSchema) && previousSchema.length > 0,
     preloadedGameplay: stability.gameplay,
     gameplayDbPath,
     applicationsRoot: opts.applicationsRoot,
@@ -728,6 +757,7 @@ async function generateGogOfficialConfigForProduct(
     gog_client_id: clientId || existingConfig.gog_client_id || undefined,
     gog_user_id: userId || existingConfig.gog_user_id || undefined,
     gog_gameplay_db: gameplayDbPath,
+    ...(opts.sourceContext ? { wine_prefix: opts.sourceContext.root } : {}),
     executable:
       typeof existingConfig.executable === "string"
         ? existingConfig.executable
@@ -741,7 +771,7 @@ async function generateGogOfficialConfigForProduct(
   applyExecutableLaunchMetadataToConfig(nextConfig, gogLaunchMetadata);
   if (nextConfig.steamAppId) delete nextConfig.steamAppId;
 
-  if (!fs.existsSync(targetInfo.filePath)) await require("./game-executable-finder").autoFindExecutable(nextConfig);
+  if (!fs.existsSync(targetInfo.filePath)) generatedConfigEnrichment.reserve(targetInfo.filePath, opts.generationId);
   const previousSerialized = fs.existsSync(targetInfo.filePath)
     ? fs.readFileSync(targetInfo.filePath, "utf8")
     : null;
@@ -756,9 +786,6 @@ async function generateGogOfficialConfigForProduct(
     filePath: targetInfo.filePath,
     name: targetInfo.name,
   });
-  if (created || (nextConfig.platinum_achievement && !require("./platinum-enrichment").readMetadata(nextConfig))) {
-    notifyGeneratedConfigPlatinum(targetInfo.filePath);
-  }
 
   if (
     typeof opts.onSeedCache === "function" &&
@@ -792,6 +819,10 @@ async function generateGogOfficialConfigForProduct(
     gameplayDbPath,
     hasProcessName: hasProcessNameValue(nextConfig.process_name),
   });
+  notifyGeneratedConfigEnrichment(targetInfo.filePath, { created, launchMetadata: gogLaunchMetadata,
+    platinum: created || !!(nextConfig.platinum_achievement && !require("./platinum-enrichment").readMetadata(nextConfig)),
+    regenerated: opts.force === true || JSON.stringify(previousSchema) !== JSON.stringify(readJsonSafe(path.join(destSchemaDir, "achievements.json"))),
+    bootMode: opts.bootMode, generationId: opts.generationId }, opts);
 
   return {
     appid: productId,
@@ -814,6 +845,7 @@ async function generateUbisoftOfficialConfigForProduct(
   outputDir,
   opts = {},
 ) {
+  opts = require("./platform-source-paths").ubisoftSourceOptions(opts, opts.savePathOverride || opts.ubisoftSpoolFile);
   const productId = String(appid || "").trim();
   if (!/^\d+$/.test(productId)) {
     autoConfigLogger.error("ubisoft-official:invalid-product-id", {
@@ -849,6 +881,7 @@ async function generateUbisoftOfficialConfigForProduct(
 
   const resolvedSpool =
     resolveUbisoftOfficialSpoolEntryForAppId(productId, {
+      sourceContext: opts.sourceContext,
       userId,
       spoolFilePath,
       spoolRoot: spoolDir || opts.spoolRoot,
@@ -874,6 +907,7 @@ async function generateUbisoftOfficialConfigForProduct(
   let archiveInfo = null;
   try {
     archiveInfo = resolveUbisoftAchievementsArchiveForAppId(productId, {
+      sourceContext: opts.sourceContext,
       achievementsRoot: opts.achievementsRoot,
       configurationsPath: opts.configurationsPath,
     });
@@ -906,6 +940,7 @@ async function generateUbisoftOfficialConfigForProduct(
   const steamAppId = String(
     opts.steamAppId || resolveUbisoftSteamAppId(productId) || "",
   ).trim();
+  const previousSchema = readJsonSafe(path.join(destSchemaDir, "achievements.json"));
   const schemaResult = await ensureUbisoftOfficialSchema(
     productId,
     destSchemaDir,
@@ -958,7 +993,8 @@ async function generateUbisoftOfficialConfigForProduct(
     `Ubisoft ${productId}`;
   const defaultCfgName = `${resolvedBase} (Ubisoft Official)`;
   const desiredFileBase = sanitizeFilename(defaultCfgName);
-  const targetInfo = existingVariant
+  const targetInfo = require("./source-config-target").sourceConfigTarget({ outputDir, name: desiredFileBase, appid: productId,
+    platform: "ubisoft-official", savePath: spoolDir, context: opts.sourceContext }) || (existingVariant
     ? {
         filePath: existingVariant.filePath,
         name: existingVariant.name || defaultCfgName,
@@ -968,7 +1004,7 @@ async function generateUbisoftOfficialConfigForProduct(
         filePath: path.join(outputDir, `${desiredFileBase}.json`),
         name: defaultCfgName,
         reused: false,
-      };
+      });
 
   const existingConfig = readJsonSafe(targetInfo.filePath) || {};
   const nextConfig = {
@@ -979,6 +1015,7 @@ async function generateUbisoftOfficialConfigForProduct(
     platform: "ubisoft-official",
     config_path: destSchemaDir,
     save_path: spoolDir,
+    ...(opts.sourceContext ? { wine_prefix: opts.sourceContext.root } : {}),
     ubisoft_user_id: userId || existingConfig.ubisoft_user_id || undefined,
     ubisoft_spool_file: spoolFilePath,
     ubisoft_achievements_archive:
@@ -1006,7 +1043,7 @@ async function generateUbisoftOfficialConfigForProduct(
     );
   }
 
-  if (!fs.existsSync(targetInfo.filePath)) await require("./game-executable-finder").autoFindExecutable(nextConfig);
+  if (!fs.existsSync(targetInfo.filePath)) generatedConfigEnrichment.reserve(targetInfo.filePath, opts.generationId);
   const previousSerialized = fs.existsSync(targetInfo.filePath)
     ? fs.readFileSync(targetInfo.filePath, "utf8")
     : null;
@@ -1021,9 +1058,6 @@ async function generateUbisoftOfficialConfigForProduct(
     filePath: targetInfo.filePath,
     name: path.basename(targetInfo.filePath, ".json"),
   });
-  if (created || (nextConfig.platinum_achievement && !require("./platinum-enrichment").readMetadata(nextConfig))) {
-    notifyGeneratedConfigPlatinum(targetInfo.filePath);
-  }
 
   const spoolSnapshot = buildUbisoftOfficialSnapshot(
     readUbisoftSpoolFileSafe(spoolFilePath)?.records || [],
@@ -1058,6 +1092,10 @@ async function generateUbisoftOfficialConfigForProduct(
     spoolFilePath,
     archivePath: archiveInfo.archivePath,
   });
+  notifyGeneratedConfigEnrichment(targetInfo.filePath, { created,
+    platinum: created || !!(nextConfig.platinum_achievement && !require("./platinum-enrichment").readMetadata(nextConfig)),
+    regenerated: opts.force === true || JSON.stringify(previousSchema) !== JSON.stringify(readJsonSafe(path.join(destSchemaDir, "achievements.json"))),
+    bootMode: opts.bootMode, generationId: opts.generationId }, opts);
 
   return {
     appid: productId,
@@ -1086,6 +1124,7 @@ function readUbisoftSpoolFileSafe(filePath) {
 }
 
 async function generateEaOfficialConfigForProduct(appid, outputDir, opts = {}) {
+  opts = { ...opts, sourceContext: require("./platform-source-paths").sourceContextForPath(opts.savePathOverride || opts.eaLogFile, opts) };
   const productId = String(appid || "").trim();
   if (!/^\d+$/.test(productId)) {
     autoConfigLogger.error("ea-official:invalid-product-id", {
@@ -1113,6 +1152,7 @@ async function generateEaOfficialConfigForProduct(appid, outputDir, opts = {}) {
     {
       savePath: logsDir,
       logFilePath: explicitLogFile,
+      sourceContext: opts.sourceContext,
     },
   );
   if (!logFilePath || !fs.existsSync(logFilePath)) {
@@ -1125,6 +1165,7 @@ async function generateEaOfficialConfigForProduct(appid, outputDir, opts = {}) {
   }
 
   const entry = resolveEaOfficialAchievementSetForAppId(productId, {
+    sourceContext: opts.sourceContext,
     achievementSet,
     savePath: logsDir,
     logFilePath,
@@ -1155,6 +1196,7 @@ async function generateEaOfficialConfigForProduct(appid, outputDir, opts = {}) {
   const destSchemaDir = path.join(schemaBase, "ea-official", productId);
   fs.mkdirSync(destSchemaDir, { recursive: true });
 
+  const previousSchema = readJsonSafe(path.join(destSchemaDir, "achievements.json"));
   const schemaResult = await ensureEaOfficialSchema(productId, destSchemaDir, {
     entry,
     logFilePath,
@@ -1190,7 +1232,8 @@ async function generateEaOfficialConfigForProduct(appid, outputDir, opts = {}) {
     `EA ${productId}`;
   const defaultCfgName = `${resolvedBase} (EA Official)`;
   const desiredFileBase = sanitizeFilename(defaultCfgName);
-  const targetInfo = existingVariant
+  const targetInfo = require("./source-config-target").sourceConfigTarget({ outputDir, name: desiredFileBase, appid: productId,
+    platform: "ea-official", savePath: path.dirname(logFilePath), context: opts.sourceContext }) || (existingVariant
     ? {
         filePath: existingVariant.filePath,
         name: existingVariant.name || defaultCfgName,
@@ -1200,7 +1243,7 @@ async function generateEaOfficialConfigForProduct(appid, outputDir, opts = {}) {
         filePath: path.join(outputDir, `${desiredFileBase}.json`),
         name: defaultCfgName,
         reused: false,
-      };
+      });
 
   const existingConfig = readJsonSafe(targetInfo.filePath) || {};
   const nextConfig = {
@@ -1211,6 +1254,7 @@ async function generateEaOfficialConfigForProduct(appid, outputDir, opts = {}) {
     platform: "ea-official",
     config_path: destSchemaDir,
     save_path: path.dirname(logFilePath),
+    ...(opts.sourceContext ? { wine_prefix: opts.sourceContext.root } : {}),
     ea_log_file: logFilePath,
     ea_achievement_set:
       entry.achievementSet || existingConfig.ea_achievement_set || undefined,
@@ -1236,7 +1280,7 @@ async function generateEaOfficialConfigForProduct(appid, outputDir, opts = {}) {
   };
   if (nextConfig.steamAppId) delete nextConfig.steamAppId;
 
-  if (!fs.existsSync(targetInfo.filePath)) await require("./game-executable-finder").autoFindExecutable(nextConfig);
+  if (!fs.existsSync(targetInfo.filePath)) generatedConfigEnrichment.reserve(targetInfo.filePath, opts.generationId);
   const previousSerialized = fs.existsSync(targetInfo.filePath)
     ? fs.readFileSync(targetInfo.filePath, "utf8")
     : null;
@@ -1251,9 +1295,6 @@ async function generateEaOfficialConfigForProduct(appid, outputDir, opts = {}) {
     filePath: targetInfo.filePath,
     name: path.basename(targetInfo.filePath, ".json"),
   });
-  if (created || (nextConfig.platinum_achievement && !require("./platinum-enrichment").readMetadata(nextConfig))) {
-    notifyGeneratedConfigPlatinum(targetInfo.filePath);
-  }
 
   if (
     typeof opts.onSeedCache === "function" &&
@@ -1285,6 +1326,10 @@ async function generateEaOfficialConfigForProduct(appid, outputDir, opts = {}) {
     offerId: entry.offerId || null,
     logFilePath,
   });
+  notifyGeneratedConfigEnrichment(targetInfo.filePath, { created,
+    platinum: created || !!(nextConfig.platinum_achievement && !require("./platinum-enrichment").readMetadata(nextConfig)),
+    regenerated: opts.force === true || JSON.stringify(previousSchema) !== JSON.stringify(readJsonSafe(path.join(destSchemaDir, "achievements.json"))),
+    bootMode: opts.bootMode, generationId: opts.generationId }, opts);
 
   return {
     appid: productId,
@@ -2709,6 +2754,12 @@ async function runAchievementsGeneratorBatch(
 }
 async function generateGameConfigs(folderPath, outputDir, opts = {}) {
   opts = { ...opts, generationId: opts.generationId || `operation-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}` };
+  const groupGenerationFiles = [];
+  const notifyGroupsForGeneration = (file, details) => {
+    if (!details.created && !details.regenerated) return;
+    groupGenerationFiles.push(file);
+    notifyGeneratedConfigEnrichment(file, { ...details, platinum: true }, opts);
+  };
   const onSeedCache = opts.onSeedCache || null;
   const onGenerationProgress =
     typeof opts.onGenerationProgress === "function"
@@ -2855,6 +2906,11 @@ async function generateGameConfigs(folderPath, outputDir, opts = {}) {
     ) {
       gameSaveDir = maybeRemote;
     }
+    const itemSourceContext = require("./platform-source-paths").sourceContextForPath(gameSaveDir, {
+      sourceContext: taskOverride?.sourceContext || opts.sourceContext,
+      sourceContexts: opts.sourceContexts,
+      winePrefix: taskOverride?.winePrefix || opts.winePrefix || opts.wine_prefix,
+    });
     const existingByPath = findExistingConfigBySavePath(
       configVariantIndex,
       uplayId,
@@ -3038,7 +3094,8 @@ async function generateGameConfigs(folderPath, outputDir, opts = {}) {
       epicIdentity = epicIdentity || await resolveEpicGameIdentity(uplayId);
       if (epicIdentity) await cacheEpicEmulatorImages(uplayId, epicIdentity);
     }
-    const targetInfo = resolveConfigTarget({
+    const targetInfo = require("./source-config-target").sourceConfigTarget({ outputDir, name: safeName, appid: uplayId,
+      platform: platformMeta.platform, savePath: gameSaveDir, context: itemSourceContext }) || resolveConfigTarget({
       outputDir,
       baseName: safeName,
       appid: uplayId,
@@ -3252,6 +3309,7 @@ async function generateGameConfigs(folderPath, outputDir, opts = {}) {
       try {
         const curr = JSON.parse(fs.readFileSync(filePath, "utf8"));
         let changed = false;
+        if (itemSourceContext && curr.wine_prefix !== itemSourceContext.root) { curr.wine_prefix = itemSourceContext.root; changed = true; }
         const currSchemaInfo =
           resolveExistingConfigSchemaInfo(curr, appid) || existingSchemaInfo;
         if (curr.platform !== platformMeta.platform) {
@@ -3351,7 +3409,6 @@ async function generateGameConfigs(folderPath, outputDir, opts = {}) {
             name: curr.name || safeName,
           },
         );
-        if (schemaGenerated) notifyGeneratedConfigPlatinum(filePath);
         await maybeSeedAchCache({
           appid,
           configName: safeName,
@@ -3360,6 +3417,7 @@ async function generateGameConfigs(folderPath, outputDir, opts = {}) {
           platform: curr.platform || platformMeta.platform,
           onSeedCache,
         });
+        notifyGroupsForGeneration(filePath, { regenerated: schemaGenerated });
       } catch (e) {
         autoConfigLogger.error("config:update-failed", {
           appid,
@@ -3386,6 +3444,7 @@ async function generateGameConfigs(folderPath, outputDir, opts = {}) {
     }
     const gameData = {
       name: safeName,
+      ...(itemSourceContext ? { wine_prefix: itemSourceContext.root } : {}),
       appid,
       platform: platformMeta.platform,
       steamAppId: platformMeta.steamAppId || undefined,
@@ -3431,9 +3490,8 @@ async function generateGameConfigs(folderPath, outputDir, opts = {}) {
       phase: "writingConfig",
       detail: "Writing config",
     });
-    await require("./game-executable-finder").autoFindExecutable(gameData, schemaLaunchMetadata || itemLaunchMetadata || {});
+    generatedConfigEnrichment.reserve(filePath, opts.generationId);
     fs.writeFileSync(filePath, JSON.stringify(gameData, null, 2));
-    notifyGeneratedConfigPlatinum(filePath);
     registerConfigVariant(configVariantIndex, uplayId, platformMeta.platform, {
       filePath,
       name: safeName,
@@ -3458,6 +3516,7 @@ async function generateGameConfigs(folderPath, outputDir, opts = {}) {
       platform: platformMeta.platform,
       onSeedCache,
     });
+    notifyGroupsForGeneration(filePath, { created: true, launchMetadata: schemaLaunchMetadata || itemLaunchMetadata || {} });
   }
   if (processed > 0) {
     autoConfigLogger.info("scan:complete", {
@@ -3471,7 +3530,7 @@ async function generateGameConfigs(folderPath, outputDir, opts = {}) {
   } else {
     autoConfigLogger.warn("scan:no-configs-generated", { outputDir });
   }
-  return { processed, created, updated, skipped, failed, outputDir, generationResults };
+  return { processed, created, updated, skipped, failed, outputDir, generationResults, groupGenerationFiles };
 }
 function readGeneratedConfigEntries(outputDir) {
   const entries = [];
@@ -3822,6 +3881,8 @@ async function generateConfigsForAppIds(tasks, outputDir, opts = {}) {
       taskOverrides.set(task.appid, {
         forcePlatform: task.forcePlatform || null,
         savePathOverride: task.savePathOverride || task.appDir || null,
+        sourceContext: task.sourceContext || task.__sourceContext || opts.sourceContext || null,
+        winePrefix: task.winePrefix || task.wine_prefix || opts.winePrefix || opts.wine_prefix || null,
         preferredName: task.preferredName || null,
         launchMetadata:
           task.__gogLaunchMetadata || task.launchMetadata || null,
@@ -4074,6 +4135,10 @@ async function generateConfigsForAppIds(tasks, outputDir, opts = {}) {
     }
     const scanResult = await generateGameConfigs(tmpRoot, outputDir, {
       generationId: opts.generationId,
+      bootMode: opts.bootMode,
+      sourceContext: opts.sourceContext,
+      sourceContexts: opts.sourceContexts,
+      winePrefix: opts.winePrefix || opts.wine_prefix,
       onSeedCache,
       schemaLanguages,
       taskOverrides,
@@ -4131,6 +4196,7 @@ async function generateConfigsForAppIds(tasks, outputDir, opts = {}) {
 }
 async function generateConfigForAppId(appid, outputDir, opts = {}) {
   opts = { ...opts, generationId: opts.generationId || `operation-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}` };
+  if (process.platform !== "win32" || opts.sourceContext) opts.sourceContext = require("./platform-source-paths").sourceContextForPath(opts.savePathOverride || opts.appDir, opts);
   const onSeedCache = opts.onSeedCache || null;
   const onGenerationProgress =
     typeof opts.onGenerationProgress === "function"
@@ -4210,8 +4276,13 @@ async function generateConfigForAppId(appid, outputDir, opts = {}) {
     appid,
     tmpRoot,
   });
+  const deferredConfigEnrichment = new Map();
   const scanResult = await generateGameConfigs(tmpRoot, outputDir, {
     generationId: opts.generationId,
+    bootMode: opts.bootMode,
+    deferAchievementGroups: true,
+    deferredConfigEnrichment,
+    sourceContext: opts.sourceContext,
     onSeedCache,
     onGenerationProgress,
     forcePlatform: effectivePlatform,
@@ -4245,6 +4316,8 @@ async function generateConfigForAppId(appid, outputDir, opts = {}) {
         data?.appid || data?.appId || data?.steamAppId || "",
       ).trim();
       if (id === appid) {
+        if (opts.sourceContext && (normalizeSavePath(data.save_path) !== normalizeSavePath(opts.savePathOverride || appDir) ||
+          data.wine_prefix !== opts.sourceContext.root)) continue;
         const platform = normalizePlatform(data?.platform) || "steam";
         if (effectivePlatform && platform !== effectivePlatform) {
           continue;
@@ -4263,9 +4336,11 @@ async function generateConfigForAppId(appid, outputDir, opts = {}) {
   if ((opts.savePathOverride || opts.emu) && targetFile) {
     try {
       const data = JSON.parse(fs.readFileSync(targetFile, "utf8"));
+      const before = JSON.stringify(data, null, 2);
       if (opts.savePathOverride) data.save_path = opts.savePathOverride;
       if (opts.emu) data.emu = opts.emu;
-      fs.writeFileSync(targetFile, JSON.stringify(data, null, 2));
+      const after = JSON.stringify(data, null, 2);
+      if (after !== before) fs.writeFileSync(targetFile, after);
       autoConfigLogger.info("generate-single:override-config", {
         appid,
         targetFile,
@@ -4305,6 +4380,7 @@ async function generateConfigForAppId(appid, outputDir, opts = {}) {
   if (appDir) {
     try {
       const cfg = JSON.parse(fs.readFileSync(targetFile, "utf8"));
+      const before = JSON.stringify(cfg, null, 2);
       const fixPath = (p) => {
         if (!p || typeof p !== "string") return p;
         if (p.startsWith(tmpRoot)) {
@@ -4316,7 +4392,8 @@ async function generateConfigForAppId(appid, outputDir, opts = {}) {
       if (cfg.config_path) cfg.config_path = fixPath(cfg.config_path);
       if (cfg.save_path) cfg.save_path = fixPath(cfg.save_path);
       if (cfg.executable) cfg.executable = fixPath(cfg.executable);
-      fs.writeFileSync(targetFile, JSON.stringify(cfg, null, 2));
+      const after = JSON.stringify(cfg, null, 2);
+      if (after !== before) fs.writeFileSync(targetFile, after);
       await maybeSeedAchCache({
         appid,
         configName: cfg.name || path.basename(targetFile, ".json"),
@@ -4364,6 +4441,12 @@ async function generateConfigForAppId(appid, outputDir, opts = {}) {
     targetFile,
     appDir: appDir || null,
   });
+  notifyGeneratedConfigEnrichment(targetFile, {
+    ...deferredConfigEnrichment.get(path.resolve(targetFile)),
+    created: scanResult.created > 0, regenerated: scanResult.groupGenerationFiles?.length > 0,
+    platinum: scanResult.created > 0 || scanResult.groupGenerationFiles?.length > 0,
+    bootMode: opts.bootMode, generationId: opts.generationId,
+  }, opts);
   try {
     const cfg = JSON.parse(fs.readFileSync(targetFile, "utf8"));
     return {
@@ -4396,6 +4479,8 @@ async function generateConfigForAppId(appid, outputDir, opts = {}) {
 }
 module.exports = {
   configureGeneratedConfigPlatinum,
+  configureGeneratedConfigExecutable,
+  isGeneratedConfigEnrichmentPending,
   configureAutoGenerationBlacklist,
   generateGameConfigs,
   generateConfigsForAppIds,

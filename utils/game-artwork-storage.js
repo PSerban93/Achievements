@@ -1,4 +1,5 @@
 "use strict";
+const { integrationPlatform } = require("./config-platform-groups");
 
 const fs = require("fs"), path = require("path"), crypto = require("crypto");
 const { writeJsonAtomicSync } = require("./atomic-json-store");
@@ -8,7 +9,7 @@ const safe = value => /^[\p{L}\p{N}_.:-]{1,180}$/u.test(String(value || "")) && 
 const read = file => { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return {}; } };
 function directory({ userDataDir, config }) {
   if (!userDataDir || !safe(config?.platform) || !safe(config?.appid)) throw new Error("invalid-artwork-identity");
-  return path.join(userDataDir, "images", String(config.platform), String(config.appid));
+  return path.join(userDataDir, "images", integrationPlatform(config), String(config.appid));
 }
 function basename(config, type) {
   if (!TYPES.includes(type)) throw new Error("invalid-artwork-type");

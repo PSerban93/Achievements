@@ -954,6 +954,7 @@ async function generateConfigFromAppcacheBin(
   );
   if (created || schemaUpdated) await require("./game-presentation-service").refresh({
     userDataDir: path.dirname(configsDir), config: payload, force: true, reason: "steam-official-schema" });
+  require("./achievement-groups").notifyGenerated(cfgPath, { created, regenerated: schemaUpdated, bootMode: options.bootMode });
 
   return {
     appid,

@@ -9,24 +9,26 @@ const {
   RARITY_SOURCES,
 } = require("./achievement-rarity");
 const { normalizeProcessNameValue } = require("./process-name-utils");
+const { sourceOptions, resolveGuestPath } = require("./platform-source-paths");
+const { localizeGogSchema } = require("./gog-schema-localization");
 
 const gogGalaxyLogger = createLogger("gog-galaxy");
 
-const DEFAULT_GOG_GALAXY_STORAGE_DB_PATH = path.join(
+const DEFAULT_GOG_GALAXY_STORAGE_DB_PATH = process.platform === "win32" ? path.join(
   process.env.ProgramData || "C:\\ProgramData",
   "GOG.com",
   "Galaxy",
   "storage",
   "galaxy-2.0.db",
-);
+) : "";
 
-const DEFAULT_GOG_GALAXY_APPLICATIONS_ROOT = path.join(
+const DEFAULT_GOG_GALAXY_APPLICATIONS_ROOT = process.platform === "win32" ? path.join(
   process.env.LOCALAPPDATA ||
     path.join(os.homedir(), "AppData", "Local"),
   "GOG.com",
   "Galaxy",
   "Applications",
-);
+) : "";
 
 const GAMEPLAY_DB_NAME = "gameplay.db";
 const PRODUCT_CACHE = new Map();
@@ -411,8 +413,10 @@ async function downloadGameplayIcons(achievements, imgDir) {
 }
 
 function readGogGalaxyProducts(options = {}) {
+  options = sourceOptions(options);
   const storageDbPath =
-    normalizePath(options.storageDbPath) || DEFAULT_GOG_GALAXY_STORAGE_DB_PATH;
+    normalizePath(options.storageDbPath) || (!options.sourceContext ? DEFAULT_GOG_GALAXY_STORAGE_DB_PATH : "");
+  if (!storageDbPath) throw Object.assign(new Error("GOG Galaxy storage database source is not configured"), { code: "GOG_SOURCE_UNAVAILABLE" });
   const cacheKey = makeGalaxyCacheKey(storageDbPath);
   if (cacheKey && PRODUCT_CACHE.has(cacheKey)) {
     return PRODUCT_CACHE.get(cacheKey);
@@ -551,18 +555,27 @@ function readGogGalaxyProducts(options = {}) {
 }
 
 function resolveGogGalaxyProductByClientId(clientId, options = {}) {
+  options = sourceOptions(options);
   const normalizedClientId = normalizeId(clientId);
   if (!normalizedClientId) return null;
   const products = readGogGalaxyProducts(options);
-  return products.byClientId.get(normalizedClientId) || null;
+  return projectProduct(products.byClientId.get(normalizedClientId), options);
 }
 
 function resolveGogGalaxyProductByProductId(productId, options = {}) {
+  options = sourceOptions(options);
   const normalizedProductId = normalizeId(productId);
   if (!normalizedProductId) return null;
   const products = readGogGalaxyProducts(options);
   const rows = products.byProductId.get(normalizedProductId) || [];
-  return rows[0] || null;
+  return projectProduct(rows[0], options);
+}
+
+function projectProduct(product, options) {
+  if (!product) return null;
+  if (!options.sourceContext) return product;
+  return { ...product, installationPath: resolveGuestPath(options.sourceContext, product.installationPath),
+    executablePath: resolveGuestPath(options.sourceContext, product.executablePath), wine_prefix: options.sourceContext.root };
 }
 
 function resolveGogGalaxyLaunchMetadataByProductId(productId, options = {}) {
@@ -584,8 +597,10 @@ function resolveGogGalaxyLaunchMetadataByProductId(productId, options = {}) {
 }
 
 function listGogGalaxyUsers(options = {}) {
+  options = sourceOptions(options);
   const storageDbPath =
-    normalizePath(options.storageDbPath) || DEFAULT_GOG_GALAXY_STORAGE_DB_PATH;
+    normalizePath(options.storageDbPath) || (!options.sourceContext ? DEFAULT_GOG_GALAXY_STORAGE_DB_PATH : "");
+  if (!storageDbPath) return [];
   const db = openReadOnlyDatabase(storageDbPath);
   try {
     return prepareAll(db, `SELECT id FROM Users`, { readBigInts: true })
@@ -597,8 +612,9 @@ function listGogGalaxyUsers(options = {}) {
 }
 
 function listGogOfficialGameplayEntries(rootPath, options = {}) {
+  options = sourceOptions(options, rootPath);
   const applicationsRoot =
-    normalizePath(rootPath) || DEFAULT_GOG_GALAXY_APPLICATIONS_ROOT;
+    normalizePath(rootPath || options.applicationsRoot) || (!options.sourceContext ? DEFAULT_GOG_GALAXY_APPLICATIONS_ROOT : "");
   if (!applicationsRoot || !fs.existsSync(applicationsRoot)) return [];
   const products = readGogGalaxyProducts(options);
   const out = [];
@@ -613,7 +629,7 @@ function listGogOfficialGameplayEntries(rootPath, options = {}) {
     if (!entry.isDirectory()) continue;
     const clientId = normalizeId(entry.name);
     if (!clientId) continue;
-    const product = products.byClientId.get(clientId);
+    const product = projectProduct(products.byClientId.get(clientId), options);
     if (!product?.productId) continue;
     const gameplayRoot = path.join(applicationsRoot, clientId, "Gameplay");
     let userDirs = [];
@@ -638,6 +654,7 @@ function listGogOfficialGameplayEntries(rootPath, options = {}) {
         gameplayDbPath,
         installationPath: product.installationPath || "",
         releaseKey: product.releaseKey || "",
+        ...(options.sourceContext ? { sourceContext: options.sourceContext, storageDbPath: options.storageDbPath, applicationsRoot } : {}),
       });
     }
   }
@@ -646,6 +663,7 @@ function listGogOfficialGameplayEntries(rootPath, options = {}) {
 }
 
 function resolveGogOfficialGameplayEntryForProduct(productId, options = {}) {
+  options = sourceOptions(options);
   const normalizedProductId = normalizeId(productId);
   if (!normalizedProductId) return null;
   const preferredClientId = normalizeId(options.clientId);
@@ -655,6 +673,11 @@ function resolveGogOfficialGameplayEntryForProduct(productId, options = {}) {
     options,
   ).filter((entry) => entry.productId === normalizedProductId);
   if (!entries.length) return null;
+  if (options.sourceContext) {
+    const exact = entries.filter(entry => (!preferredClientId || entry.clientId === preferredClientId) && (!preferredUserId || entry.userId === preferredUserId));
+    if (exact.length !== 1) return null;
+    return exact[0];
+  }
   if (preferredClientId) {
     const exact = entries.find(
       (entry) =>
@@ -671,6 +694,8 @@ function resolveGogOfficialGameplayEntryForProduct(productId, options = {}) {
 }
 
 function resolveGogOfficialGameplayDbForConfig(config = {}, options = {}) {
+  options = sourceOptions({ ...options, winePrefix: config.wine_prefix || options.winePrefix,
+    gameplayDbPath: config.gog_gameplay_db || config.gogGameplayDb || options.gameplayDbPath }, config?.save_path || config?.gog_gameplay_db);
   const directPath = normalizePath(config?.gog_gameplay_db || config?.gogGameplayDb);
   if (directPath && fs.existsSync(directPath)) {
     return {
@@ -751,6 +776,7 @@ function readGogGameplayDb(gameplayDbPath) {
 }
 
 async function ensureGogOfficialSchema(productId, schemaDir, options = {}) {
+  options = sourceOptions(options, options.gameplayDbPath);
   const normalizedProductId = normalizeId(productId);
   if (!normalizedProductId) {
     throw new Error("gog-official:invalid-product-id");
@@ -764,6 +790,7 @@ async function ensureGogOfficialSchema(productId, schemaDir, options = {}) {
   let gameplayDbPath = normalizePath(options.gameplayDbPath);
   if (!gameplayDbPath || !fs.existsSync(gameplayDbPath)) {
     const resolved = resolveGogOfficialGameplayEntryForProduct(normalizedProductId, {
+      ...options,
       applicationsRoot: options.applicationsRoot,
       storageDbPath: options.storageDbPath,
       clientId: options.clientId,
@@ -790,13 +817,22 @@ async function ensureGogOfficialSchema(productId, schemaDir, options = {}) {
     gameplay.achievements,
     path.join(resolvedDir, "img"),
   );
-  const schemaRows = buildGogOfficialSchemaRows(gameplay.achievements, iconMap);
+  let schemaRows = buildGogOfficialSchemaRows(gameplay.achievements, iconMap);
   if (!schemaRows.length) {
     throw new Error("gog-official:schema-empty");
   }
   const rarityEntries = buildGogOfficialRarityEntries(gameplay.achievements);
   const snapshot = buildGogOfficialSnapshot(gameplay.achievements);
   const achievementsPath = path.join(resolvedDir, "achievements.json");
+  let previousSchema = [];
+  try { previousSchema = JSON.parse(fs.readFileSync(achievementsPath, "utf8")); } catch {}
+  schemaRows = await localizeGogSchema(schemaRows, {
+    productId: normalizedProductId, userDataDir: options.userDataDir,
+    languages: options.schemaLanguages ?? options.langs,
+    previousSchema, preferPreviousEnglish: true,
+    skipLocalization: options.skipLocalization,
+    log: (level, event, data) => gogGalaxyLogger[level](event, data),
+  });
   fs.writeFileSync(achievementsPath, JSON.stringify(schemaRows, null, 2), "utf8");
   const sidecarPath = writeAchievementPercentagesSidecar(
     resolvedDir,

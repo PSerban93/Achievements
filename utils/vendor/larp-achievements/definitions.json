@@ -1,0 +1,560 @@
+{
+  "version": 1,
+  "provider": "larp-achievements",
+  "source": "https://github.com/Sumo1433/larp-achievements/tree/4219b177e67c7be033ecfb00a3a8db88501b8e21",
+  "revision": "4219b177e67c7be033ecfb00a3a8db88501b8e21",
+  "language": "russian",
+  "title": "Grand Theft Auto VI",
+  "titleId": "7952987A",
+  "executableSha256Prefix": "e95020b2fa4a721d",
+  "supportedDllSha256": [
+    "4a5e6ab588af87f89a9b3a4a27ae783cddd50703d75a4e768e6d57648fe16c7e"
+  ],
+  "achievements": [
+    {
+      "id": 1,
+      "title": "Как в раю",
+      "gamerscore": 5,
+      "description": "Выполнить задание «Крупный улов».",
+      "iconGitSha": "93d5e6851b07f17746059c52cb6f37a2cdbdd063",
+      "iconSize": 30357,
+      "englishTitle": "Just Like Paradise",
+      "englishDescription": "Complete Gone Fishing."
+    },
+    {
+      "id": 2,
+      "title": "Потерянный рай",
+      "gamerscore": 20,
+      "description": "Завершить 1-ю главу.",
+      "iconGitSha": "0dea8bbda81eb7225377ebc18896db280e654b9f",
+      "iconSize": 31569,
+      "englishTitle": "Paradise Lost",
+      "englishDescription": "Complete Chapter 1."
+    },
+    {
+      "id": 3,
+      "title": "С****и, жопы, наркоденьги",
+      "gamerscore": 20,
+      "description": "Завершить 2-ю главу.",
+      "iconGitSha": "8ac2e4897dbfb1ba425ac74c6fd033762724889f",
+      "iconSize": 29335,
+      "englishTitle": "T**s Ass Drug Money",
+      "englishDescription": "Complete Chapter 2."
+    },
+    {
+      "id": 4,
+      "title": "Вайс-Сити, детка!",
+      "gamerscore": 20,
+      "description": "Завершить 3-ю главу.",
+      "iconGitSha": "897af239a7caf5e7b066c493705100cfa5a9c77e",
+      "iconSize": 29536,
+      "englishTitle": "Vice City, Baby!",
+      "englishDescription": "Complete Chapter 3."
+    },
+    {
+      "id": 5,
+      "title": "Я на вершине мира, мам",
+      "gamerscore": 20,
+      "description": "Завершить 4-ю главу.",
+      "iconGitSha": "cae20c6a7c29b26f5e67d42e56bd3057d86e846e",
+      "iconSize": 32126,
+      "englishTitle": "Top Of The World, Ma",
+      "englishDescription": "Complete Chapter 4."
+    },
+    {
+      "id": 6,
+      "title": "Важно вовремя соскочить",
+      "gamerscore": 50,
+      "description": "Выполнить последнее задание.",
+      "iconGitSha": "9598b2d705e2b1c92b190af00692d7a4ddcf807a",
+      "iconSize": 32743,
+      "englishTitle": "You Gotta Know When to Get Off",
+      "englishDescription": "Complete the final mission."
+    },
+    {
+      "id": 7,
+      "title": "Ты веришь мне?",
+      "gamerscore": 10,
+      "description": "Выполнить задание «Утренний моцион».",
+      "iconGitSha": "c7965fe16620300cfb02fda7878363e6e8081c5e",
+      "iconSize": 34088,
+      "englishTitle": "Trust",
+      "englishDescription": "Complete Breakfast Run."
+    },
+    {
+      "id": 8,
+      "title": "Сорвать банк",
+      "gamerscore": 25,
+      "description": "Выполнить задание «Ограбление картеля».",
+      "iconGitSha": "373d297b36cae82e97ff55936fd11a951e32f392",
+      "iconSize": 33729,
+      "englishTitle": "Break the Bank",
+      "englishDescription": "Complete The Cartel Heist."
+    },
+    {
+      "id": 9,
+      "title": "Дела семейные",
+      "gamerscore": 15,
+      "description": "Выполнить задание «Недетские забавы».",
+      "iconGitSha": "f27a5c259cb41bd98710359f6f3a6dd7dd5148c8",
+      "iconSize": 29580,
+      "englishTitle": "Family Matters",
+      "englishDescription": "Complete Child's Play."
+    },
+    {
+      "id": 10,
+      "title": "Смени пластинку",
+      "gamerscore": 15,
+      "description": "Выполнить задание «Гвоздь программы».",
+      "iconGitSha": "c120abb5714a61ac98a9c657d0d2baee99baea6c",
+      "iconSize": 33752,
+      "englishTitle": "DWNFALL",
+      "englishDescription": "Complete Headliners."
+    },
+    {
+      "id": 11,
+      "title": "Предполётная подготовка",
+      "gamerscore": 25,
+      "description": "Выполнить задание «Разборка в МАВС».",
+      "iconGitSha": "27c584ae67d24589b34be4fbf2cac4f57a2920e3",
+      "iconSize": 31355,
+      "englishTitle": "Hi-Jacked",
+      "englishDescription": "Complete VCIA Takedown."
+    },
+    {
+      "id": 12,
+      "title": "Снежная буря",
+      "gamerscore": 25,
+      "description": "Выполнить задание «Операция \"Звериная ярость\"».",
+      "iconGitSha": "e830beda1a74a3d084c34145efaa7ec611751718",
+      "iconSize": 30426,
+      "englishTitle": "Snow Storm",
+      "englishDescription": "Complete Operation Savage Glory."
+    },
+    {
+      "id": 13,
+      "title": "Долгая дорога",
+      "gamerscore": 100,
+      "description": "Пройти игру на 100%.",
+      "iconGitSha": "cdd0942e0bb52e482b11e6dc03e01309c93fbbba",
+      "iconSize": 35348,
+      "englishTitle": "A Long Road",
+      "englishDescription": "Attain 100% Completion."
+    },
+    {
+      "id": 14,
+      "title": "Лихачи и трюкачи",
+      "gamerscore": 40,
+      "description": "Выполнить 250 трюков.",
+      "iconGitSha": "49e5bf3963bdfd3721839e91d484ae1de9264a9a",
+      "iconSize": 34754,
+      "englishTitle": "Cunning Stunts",
+      "englishDescription": "Complete 250 Stunts."
+    },
+    {
+      "id": 15,
+      "title": "Широкий круг интересов",
+      "gamerscore": 20,
+      "description": "Попробовать каждый из видов занятий один раз.",
+      "iconGitSha": "f3a73d8d9b9f33f60842e8bf7ce161c373f1d60e",
+      "iconSize": 28370,
+      "englishTitle": "Master of None",
+      "englishDescription": "Try each type of activity once."
+    },
+    {
+      "id": 16,
+      "title": "Стрелок",
+      "gamerscore": 40,
+      "description": "Золотая медаль во всех испытаниях на стрельбище.",
+      "iconGitSha": "5e2e78aef238c77fcb950c01396518185ec43990",
+      "iconSize": 34401,
+      "englishTitle": "The Shootist",
+      "englishDescription": "Earn a gold medal in all Shooting Range challenges."
+    },
+    {
+      "id": 17,
+      "title": "Top Fun",
+      "gamerscore": 15,
+      "description": "Победить во всех гонках Top Fun.",
+      "iconGitSha": "4895fa6e689a38b69874099b531077836136ad99",
+      "iconSize": 28543,
+      "englishTitle": "Top Fun",
+      "englishDescription": "Win a Top Fun Drone Race at every location."
+    },
+    {
+      "id": 18,
+      "title": "Зарабатывать надо деньги, а не признание",
+      "gamerscore": 20,
+      "description": "Победить в 20 разных гонках.",
+      "iconGitSha": "7158c2a3914415146be69191e2e173aa140db14c",
+      "iconSize": 33281,
+      "englishTitle": "Earn Cash, Not Kudos",
+      "englishDescription": "Win 20 different races."
+    },
+    {
+      "id": 19,
+      "title": "Снасть в масть",
+      "gamerscore": 10,
+      "description": "Победить Кэла в рыболовном состязании.",
+      "iconGitSha": "5420fe82de4b0d396a7a4bbed3da266f278853f3",
+      "iconSize": 33084,
+      "englishTitle": "Baited My Tackle",
+      "englishDescription": "Beat Cal in a fishing challenge."
+    },
+    {
+      "id": 20,
+      "title": "Умелые руки",
+      "gamerscore": 10,
+      "description": "Завершить игру на игровом автомате.",
+      "iconGitSha": "e796eb83bb8880a027a992c88c2baf7e42fbcd60",
+      "iconSize": 35701,
+      "englishTitle": "Stick Fiddler",
+      "englishDescription": "Complete an arcade game."
+    },
+    {
+      "id": 21,
+      "title": "Путь к реабилитации",
+      "gamerscore": 15,
+      "description": "Выполнить последнее задание, связанное с Энди.",
+      "iconGitSha": "a8d2ee31f7cd7ef864fabddb5c6f7e89f236a4b6",
+      "iconSize": 34884,
+      "englishTitle": "Road to Rehabilitation",
+      "englishDescription": "Complete the final mission for Andy."
+    },
+    {
+      "id": 22,
+      "title": "Нам понадобится лодка побольше",
+      "gamerscore": 15,
+      "description": "Выполнить последнее задание, связанное с Кентоном.",
+      "iconGitSha": "084d780823e1985be1a2b4555a9b20d8a5d4fe8a",
+      "iconSize": 35531,
+      "englishTitle": "This Was No Boat Accident",
+      "englishDescription": "Complete the final mission for Kenton."
+    },
+    {
+      "id": 23,
+      "title": "Одинокий ездок",
+      "gamerscore": 15,
+      "description": "Выполнить последнее задание, связанное с Билли.",
+      "iconGitSha": "efb3069630f2a5a101423053e351cbc45d2ce7ee",
+      "iconSize": 34153,
+      "englishTitle": "The Lone Rider",
+      "englishDescription": "Complete the final mission for Billy."
+    },
+    {
+      "id": 24,
+      "title": "Чудаки и прочие незнакомцы",
+      "gamerscore": 30,
+      "description": "Выполнить 8 цепочек заданий рядовых жителей Леониды.",
+      "iconGitSha": "5f64ac0bd1566801885c8494e7ee9f05af0bb49f",
+      "iconSize": 28053,
+      "englishTitle": "Strangers & Freaks",
+      "englishDescription": "Complete 8 mission strands for strangers across the state of Leonida."
+    },
+    {
+      "id": 25,
+      "title": "Спрос и предложение",
+      "gamerscore": 20,
+      "description": "Выполнить последнее задание, связанное с Рэнди.",
+      "iconGitSha": "c4844f5e17236a8d0711c27a91c40f69a3362568",
+      "iconSize": 34621,
+      "englishTitle": "Supply & Demand",
+      "englishDescription": "Complete the final mission for Randy."
+    },
+    {
+      "id": 26,
+      "title": "Кручу-верчу!",
+      "gamerscore": 15,
+      "description": "Выполнить последнее задание, связанное с Тайроном.",
+      "iconGitSha": "dd73b6aab6f532df71781a59e3d9928b437d0c65",
+      "iconSize": 31917,
+      "englishTitle": "Spin On This!",
+      "englishDescription": "Complete the final mission for Tyrone."
+    },
+    {
+      "id": 27,
+      "title": "Больше позитива",
+      "gamerscore": 10,
+      "description": "Помедитировать во всех местах для этого в Леониде.",
+      "iconGitSha": "9df26fc938c4bff6281d8315c03fbfd77c6fb017",
+      "iconSize": 32074,
+      "englishTitle": "Positive Mental Attitude",
+      "englishDescription": "Meditate at every spot across Leonida."
+    },
+    {
+      "id": 28,
+      "title": "Честная игра",
+      "gamerscore": 15,
+      "description": "Поохотиться на уникальное животное по просьбе Брета.",
+      "iconGitSha": "2bf36965836d2a3210f0379f2a80a199681ffd26",
+      "iconSize": 33582,
+      "englishTitle": "Fair Game",
+      "englishDescription": "Hunt a unique animal for Bret."
+    },
+    {
+      "id": 29,
+      "title": "Колоду не трожь",
+      "gamerscore": 30,
+      "description": "Собрать 3 набора коллекционных карточек.",
+      "iconGitSha": "5880a5dd7f51192341e0c440cfa36b44a1fe16b8",
+      "iconSize": 32817,
+      "englishTitle": "Don't Touch My Deck",
+      "englishDescription": "Complete 3 Collectible Card sets."
+    },
+    {
+      "id": 30,
+      "title": "Зондирование",
+      "gamerscore": 30,
+      "description": "Задействовать приложение WAiNK в 100 местах.",
+      "iconGitSha": "6831fba9f318f8c1e1a9d1d9faa2acf315793228",
+      "iconSize": 31556,
+      "englishTitle": "You WAiNKer!",
+      "englishDescription": "WAiNK It at 100 locations."
+    },
+    {
+      "id": 31,
+      "title": "И напоследок",
+      "gamerscore": 5,
+      "description": "Пройти 50 испытаний.",
+      "iconGitSha": "d8d819ae40fa3f097b2325d9b1aeed1f330f4550",
+      "iconSize": 35582,
+      "englishTitle": "One Last Thing",
+      "englishDescription": "Complete 50 Challenges."
+    },
+    {
+      "id": 32,
+      "title": "Знойная парочка",
+      "gamerscore": 20,
+      "description": "С партнёром сбросить 4 звезды розыска и уйти от погони.",
+      "iconGitSha": "bb4f6df63ad73223684a49d18dfa21d66dd2aff4",
+      "iconSize": 35456,
+      "englishTitle": "Hot Together",
+      "englishDescription": "Lose a 4 star Wanted Level with your partner and escape the heat."
+    },
+    {
+      "id": 33,
+      "title": "Терапевтический шопинг",
+      "gamerscore": 20,
+      "description": "С партнёром ограбить 3 магазина подряд, не теряя розыск.",
+      "iconGitSha": "9456fd15831058ff9eafeb3a13c76d421eab3ddd",
+      "iconSize": 34566,
+      "englishTitle": "Retail Therapy",
+      "englishDescription": "Rob 3 shops back-to-back with your partner without losing your Wanted Level."
+    },
+    {
+      "id": 34,
+      "title": "Намётанный глаз",
+      "gamerscore": 20,
+      "description": "Найти 100 транспортных средств.",
+      "iconGitSha": "021c23dd2c3bb4326da6e826eb7d57aa35b3c717",
+      "iconSize": 34947,
+      "englishTitle": "Whip It Good",
+      "englishDescription": "Discover 100 vehicles."
+    },
+    {
+      "id": 35,
+      "title": "Скорострел",
+      "gamerscore": 10,
+      "description": "Уложить 5 врагов за одно применение боевой концентрации.",
+      "iconGitSha": "62cd284185062f9f12bae2981778e6e13e309c1f",
+      "iconSize": 32330,
+      "englishTitle": "Gunslinger",
+      "englishDescription": "Take down 5 enemies in a single use of Combat Focus."
+    },
+    {
+      "id": 36,
+      "title": "Поймай меня, если сможешь",
+      "gamerscore": 10,
+      "description": "Совершить незапланированный вылет из МАВС.",
+      "iconGitSha": "8757f6ae882d4459225174f5f043c6aee98cffa7",
+      "iconSize": 30307,
+      "englishTitle": "Catch Me If You Can",
+      "englishDescription": "Make an unscheduled departure at VCIA."
+    },
+    {
+      "id": 37,
+      "title": "С танками на ты",
+      "gamerscore": 10,
+      "description": "В этих «носорогах» жарковато.",
+      "iconGitSha": "679b0947345f02e28c3d51b9bdf365e47b8640f2",
+      "iconSize": 31973,
+      "englishTitle": "Challenging Tank",
+      "englishDescription": "Kinda hot in these Rhinos."
+    },
+    {
+      "id": 38,
+      "title": "Невидимка",
+      "gamerscore": 10,
+      "description": "Ограбить ювелирный магазин, избежав обнаружения.",
+      "iconGitSha": "6e85c7ee25379a579ec0b62109d660f22578ca47",
+      "iconSize": 31513,
+      "englishTitle": "Sneakthief",
+      "englishDescription": "Rob a jewelry store without being detected."
+    },
+    {
+      "id": 39,
+      "title": "Обналичивание по максимуму",
+      "gamerscore": 40,
+      "description": "Ограбить 5 банковских хранилищ и сбежать.",
+      "iconGitSha": "1b1fe43dff1055ff86efbcbeb935242ca6b6041c",
+      "iconSize": 31425,
+      "englishTitle": "Maximum Withdrawal",
+      "englishDescription": "Rob 5 Bank Vaults and escape."
+    },
+    {
+      "id": 40,
+      "title": "Классический блиц",
+      "gamerscore": 10,
+      "description": "Ограбить бронефургон и сбежать.",
+      "iconGitSha": "72c6c7da662662d568c060ae8f9638b4c6b37079",
+      "iconSize": 36664,
+      "englishTitle": "A Classic Blitz Play",
+      "englishDescription": "Rob an Armored Truck and escape."
+    },
+    {
+      "id": 41,
+      "title": "Штат приятных эмоций",
+      "gamerscore": 20,
+      "description": "Побывать во всех уголках Леониды.",
+      "iconGitSha": "e216a46bc2d476273e9ef3d22a3a3664a4e1a3af",
+      "iconSize": 32822,
+      "englishTitle": "The Goodtime State",
+      "englishDescription": "Explore all of Leonida."
+    },
+    {
+      "id": 42,
+      "title": "Борьба с вредителями",
+      "gamerscore": 20,
+      "description": "Ограбить притон каждой из банд.",
+      "iconGitSha": "25078febea18a552e08a48a6d4ed65250e3bcc97",
+      "iconSize": 33196,
+      "englishTitle": "Pest Control",
+      "englishDescription": "Rob an Illegal Operation belonging to each gang."
+    },
+    {
+      "id": 43,
+      "title": "В начале…",
+      "gamerscore": 5,
+      "description": "Выпить коктейль с видом на Оушен-Бич.",
+      "iconGitSha": "99e4f898d717f469b0bf35be76d12963a7b0bf1c",
+      "iconSize": 31945,
+      "englishTitle": "In The Beginning…",
+      "englishDescription": "Enjoy a cocktail with a view on Ocean Beach."
+    },
+    {
+      "id": 44,
+      "title": "Капитальный ремонт",
+      "gamerscore": 5,
+      "description": "Выехать из автосалона, разбив витрину.",
+      "iconGitSha": "ad58b725742d0968f99d93b54a9e48ac34bb1ca8",
+      "iconSize": 35651,
+      "englishTitle": "Capital Offense",
+      "englishDescription": "Smash your way out of a vehicle showroom in classic style."
+    },
+    {
+      "id": 45,
+      "title": "Идём в боулинг",
+      "gamerscore": 5,
+      "description": "Зачистить боулинг-клуб, принадлежащий «кольтам».",
+      "iconGitSha": "8589f077626e9569c0936b7958cde1083c1cddfe",
+      "iconSize": 31326,
+      "englishTitle": "Let’s Go Bowling",
+      "englishDescription": "Follow-through at the Kolt & Associates' bowling alley."
+    },
+    {
+      "id": 46,
+      "title": "Личный рекорд",
+      "gamerscore": 5,
+      "description": "Набор на двоих.",
+      "iconGitSha": "ecf494f4005c2b616bb76e277ec1fa552c978e77",
+      "iconSize": 33340,
+      "englishTitle": "Personal Best",
+      "englishDescription": "A partnership with mass appeal."
+    },
+    {
+      "id": 47,
+      "title": "Судите по делам",
+      "gamerscore": 5,
+      "description": "Принятые решения (хорошие и плохие).",
+      "iconGitSha": "63331355fb347a8f40579986bdd4786a4b6d29ce",
+      "iconSize": 32771,
+      "englishTitle": "Actions Speak Louder",
+      "englishDescription": "Choices made (for better or worse)."
+    },
+    {
+      "id": 48,
+      "title": "Просто не повезло",
+      "gamerscore": 5,
+      "description": "Попытка номер два.",
+      "iconGitSha": "efd99f21ad9fad54cf94b919f7ecae628150b41d",
+      "iconSize": 33142,
+      "englishTitle": "Bad Luck, I Guess",
+      "englishDescription": "Second time's the charm."
+    },
+    {
+      "id": 49,
+      "title": "Истина где-то рядом",
+      "gamerscore": 5,
+      "description": "Что это вообще было?",
+      "iconGitSha": "28dfa5168c4fc169fd731ef0fd2233474a7b1b94",
+      "iconSize": 29646,
+      "englishTitle": "The Truth Is Out There",
+      "englishDescription": "What the hell just happened?"
+    },
+    {
+      "id": 50,
+      "title": "Кегли",
+      "gamerscore": 5,
+      "description": "Ударить прохожих, проезжая мимо.",
+      "iconGitSha": "64d85e2eae30d0086615897dd47174ebc42f1173",
+      "iconSize": 33952,
+      "englishTitle": "Ten Pin",
+      "englishDescription": "Bowl 'em over with a melee drive-by."
+    },
+    {
+      "id": 51,
+      "title": "Цент доллар бережёт",
+      "gamerscore": 20,
+      "description": "Заработать 250 000$, отмывая меченые купюры через знакомых.",
+      "iconGitSha": "a882a61a93329e5df1b7cb23f2d37f1beb3c666b",
+      "iconSize": 34661,
+      "englishTitle": "Dime on the Dollar",
+      "englishDescription": "Earn $250,000 laundering Marked Bills through your contacts."
+    },
+    {
+      "id": 52,
+      "title": "Транжира",
+      "gamerscore": 15,
+      "description": "Потратить 100 000$ в магазинах.",
+      "iconGitSha": "eaca405b9da682406e2cc1c1b25a898682587556",
+      "iconSize": 32628,
+      "englishTitle": "Treat Yo Self",
+      "englishDescription": "Spend $100,000 across all shops."
+    },
+    {
+      "id": 53,
+      "title": "Коробочки",
+      "gamerscore": 15,
+      "description": "Приобрести все гаражи, выставленные на продажу.",
+      "iconGitSha": "f5919bb766cb9fbae816cb87cbcc6b654866fb55",
+      "iconSize": 30754,
+      "englishTitle": "Little Boxes",
+      "englishDescription": "Purchase all garage properties."
+    },
+    {
+      "id": 54,
+      "title": "Я скоро буду, ждите",
+      "gamerscore": 15,
+      "description": "Зарегистрировать 10 ТС через приложение Scooter Bros.",
+      "iconGitSha": "7ff4cb5184435d3b668d349de34991b7e913185e",
+      "iconSize": 29918,
+      "englishTitle": "On the Spot",
+      "englishDescription": "Register 10 vehicles to the Scooter Bros app."
+    }
+  ],
+  "englishSource": {
+    "url": "https://www.exophase.com/game/grand-theft-auto-vi-psn/trophies/",
+    "referenceLanguage": "russian",
+    "verification": "Original Russian mod definitions mapped to the PS5 list by 46 unique title-description pairs, 7 unique titles and 1 unique description after list validation. No images or external row order used."
+  }
+}

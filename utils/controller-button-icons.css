@@ -1,0 +1,53 @@
+.btn.controller-button-icon {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: var(--controller-button-size, var(--face-btn-size, 28px));
+  height: var(--controller-button-size, var(--face-btn-size, 28px));
+  min-width: var(--controller-button-size, var(--face-btn-size, 28px));
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  vertical-align: middle;
+  line-height: 0;
+}
+
+.btn.controller-button-icon > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+}
+
+.btn.controller-input-combination {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  height: var(--controller-button-size, var(--face-btn-size, 28px));
+  border: 0;
+  background: none;
+  vertical-align: middle;
+}
+
+.btn.controller-input-combination > img {
+  display: block;
+  width: var(--controller-button-size, var(--face-btn-size, 28px));
+  height: var(--controller-button-size, var(--face-btn-size, 28px));
+  pointer-events: none;
+}
+
+:root:is([data-theme="light"], [data-theme="metro"], [data-theme="aero"]) .controller-icon-monochrome {
+  filter: brightness(0);
+}
+
+.controller-binding-options {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}

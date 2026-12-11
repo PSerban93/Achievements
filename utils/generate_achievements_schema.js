@@ -1,7 +1,9 @@
 // generate_achievements_schema.js
 const { resolveSteamDbImageUrl } = require("./steamdb-image-url");
+const { getSchemaParsePlatform } = require("./schema-parse-platform");
 const { normalizeSteamIconUrl, downloadSteamCommunityImage, isSteamImageFile } = require("./steam-community-images");
 const { parseSteamCommunitySchema, mergeSteamCommunityLanguage } = require("./steam-community-schema");
+const { createGogAchievementsClient, localizeGogSchema } = require("./gog-schema-localization");
 const path = require("path");
 const fsSync = require("fs");
 const { lookupSteamDbName } = require("./local-game-name-cache");
@@ -442,7 +444,6 @@ async function completeGamePresentation(config) {
 configureUplayMapping(USERDATA_DIR);
 const GOG_AUTH_BASE = "https://auth.gog.com";
 const GOG_EMBED = "https://embed.gog.com";
-const GOG_GAMEPLAY = "https://gameplay.gog.com";
 const GOG_CLIENT_ID = "46899977096215655";
 const GOG_CLIENT_SECRET =
   "9d85c43b1482497dbbce61f6e4aa173a433796eeae2ca8c5f6129f2dc4de46d9";
@@ -906,25 +907,9 @@ async function gogEnsureAccessToken() {
   return tok;
 }
 
-async function gogFetchAchievements(productId) {
-  const tok = await gogEnsureAccessToken();
-  const url = `${GOG_GAMEPLAY}/clients/${productId}/users/${tok.user_id}/achievements`;
-  const res = await fetch(url, {
-    signal: AbortSignal.timeout(20000),
-    headers: {
-      Authorization: `Bearer ${tok.access_token}`,
-      "Accept-Language": "en-US",
-    },
-  });
-  if (res.status === 404)
-    return { items: [], userId: tok.user_id, httpStatus: 404 };
-  if (!res.ok) {
-    throw new Error(`GOG ${productId} achievements HTTP ${res.status}`);
-  }
-  const data = await res.json();
-  if (!Array.isArray(data?.items))
-    throw new Error("GOG achievements response is invalid");
-  return { items: data.items, userId: tok.user_id, httpStatus: res.status };
+let gogSchemaClient;
+function getGogSchemaClient() {
+  return gogSchemaClient ||= createGogAchievementsClient({ getAccessToken: gogEnsureAccessToken, timeoutMs: 20000 });
 }
 
 async function cleanupEmptyGeneratedSchemaArtifacts(outDir) {
@@ -965,9 +950,9 @@ async function processGogApp(productId, outBaseDir) {
   const imgDir = path.join(outDir, "img");
 
   const { items, httpStatus } = await schemaDownloadRequest("gog-schema", () =>
-    gogFetchAchievements(appid),
+    getGogSchemaClient().fetch(appid, "english"),
   );
-  const results = [];
+  let results = [];
   const seenUrls = new Set();
   let imageDirReady = false;
 
@@ -1034,6 +1019,12 @@ async function processGogApp(productId, outBaseDir) {
     return { outDir, count: 0, source: "gog-gameplay", httpStatus };
   }
 
+  let previousSchema = [];
+  try { previousSchema = JSON.parse(await fs.readFile(path.join(outDir, "achievements.json"), "utf8")); } catch {}
+  results = await localizeGogSchema(results, {
+    productId: appid, client: getGogSchemaClient(), englishItems: items,
+    languages: LANGS, previousSchema, log: emit,
+  });
   await fs.mkdir(outDir, { recursive: true });
   await fs.writeFile(
     path.join(outDir, "achievements.json"),
@@ -2440,6 +2431,7 @@ async function processOneApp(appMeta, apiKey, outBaseDir, options = {}) {
   let steamSession = null;
 
   const canUseSchemaParse =
+    getSchemaParsePlatform().supported &&
     !DISABLE_SCHEMA_PARSE &&
     !wantsGog &&
     !wantsEpic &&
@@ -3689,6 +3681,7 @@ function completeGenerator(exitCode) {
     if (
       !EMULATOR_CASCADE &&
       !DISABLE_SCHEMA_PARSE &&
+      getSchemaParsePlatform().supported &&
       !apiKey &&
       resolvedAppIds.length > 1
     ) {

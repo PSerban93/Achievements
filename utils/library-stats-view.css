@@ -1,0 +1,80 @@
+.settings-stats-layout { display: flex; flex-direction: column; gap: 16px; container: library-stats / inline-size; min-width: 0; }
+.settings-stats-header { align-items: flex-start; justify-content: space-between; flex-wrap: wrap; }
+.settings-stats-header > div:first-child { flex: 1 1 260px; min-width: 0; }
+.settings-stats-filter { display: flex; flex-direction: column; gap: 6px; flex: 0 1 220px; min-width: 0; }
+.settings-stats-filter label { margin: 0; font-size: .9em; }
+.settings-stats-filter select { width: 100%; min-width: 0; margin: 0; box-sizing: border-box; }
+.settings-stats-overview { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.settings-stat-card { min-width: 0; min-height: 112px; box-sizing: border-box; display: flex; flex-direction: column; justify-content: space-between; gap: 14px; padding: 16px; border: 1px solid var(--app-border-subtle); border-radius: var(--app-radius-lg); background: var(--app-card-bg); box-shadow: var(--app-shadow-control); }
+.settings-stat-card > span { color: var(--app-muted); font-size: .9em; line-height: 1.4; }
+.settings-stat-card strong { color: var(--app-text); font-size: 28px; line-height: 1.2; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.settings-stats-achievement-total small { font-size: .55em; color: var(--app-muted); font-weight: 500; }
+.settings-stats-coverage { margin: 0; line-height: 1.5; }
+.settings-stats-layout > .settings-data-status { min-height: 0; margin: 0; }
+.settings-stats-layout > .settings-data-status:empty { display: none; }
+.settings-stats-progress-track { display: block; width: 100%; height: 7px; overflow: hidden; border-radius: 999px; background: var(--app-input-bg); box-shadow: inset 0 0 0 1px var(--app-border-subtle); }
+.settings-stats-progress-bar { display: block; width: 0; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--dracula-purple), var(--dracula-cyan)); transition: width 180ms ease; }
+.settings-stats-state, .settings-stats-breakdown { min-width: 0; padding: 16px; border: 1px solid var(--app-border-subtle); border-radius: var(--app-radius-lg); background: var(--app-panel-bg-strong); }
+.settings-stats-state h5, .settings-stats-breakdown h5 { margin: 0; font-size: 1em; color: var(--app-text); }
+.settings-stats-state-bar { height: 10px; display: flex; overflow: hidden; border-radius: 999px; background: var(--app-input-bg); margin: 16px 0; }
+.settings-stats-state-bar > span { width: 0; flex: 0 0 auto; transition: width 180ms ease; }
+[data-stats-segment=perfectGames] { background: var(--app-success, #50fa7b); }
+[data-stats-segment=inProgressGames] { background: var(--dracula-cyan); }
+[data-stats-segment=notStartedGames] { background: var(--app-muted); }
+.settings-stats-state-legend { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.settings-stats-state-legend > div { min-width: 0; display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; align-items: center; gap: 8px; font-size: .9em; line-height: 1.4; }
+.settings-stats-state-legend > div::before { content: ""; height: 8px; width: 8px; border-radius: 50%; background: var(--app-muted); }
+.settings-stats-state-legend > [data-stats-state=perfectGames]::before { background: var(--app-success, #50fa7b); }
+.settings-stats-state-legend > [data-stats-state=inProgressGames]::before { background: var(--dracula-cyan); }
+.settings-stats-state-legend strong, .settings-stats-facts strong { font-variant-numeric: tabular-nums; color: var(--app-text); }
+.settings-stats-facts { display: flex; flex-wrap: wrap; gap: 10px 20px; color: var(--app-muted); font-size: .9em; }
+.settings-stats-facts > div { display: inline-flex; gap: 8px; align-items: baseline; }
+.settings-stats-breakdown-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 16px; }
+.settings-stats-sort { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.settings-stats-sort label { margin: 0; font-size: .9em; }
+.settings-stats-sort select { min-width: 0; max-width: 220px; margin: 0; }
+.settings-stats-sort button { flex: 0 0 36px; min-height: 36px; margin: 0; padding: 4px; font-size: 20px; }
+.settings-stats-platform-head, .settings-stats-platform-summary { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(50px, .4fr) minmax(0, .9fr) minmax(0, 1fr) 10px; gap: 12px; align-items: center; }
+.settings-stats-platform-head { padding: 0 12px 10px; font-size: .85em; line-height: 1.4; color: var(--app-muted); }
+.settings-stats-platform-list { display: flex; flex-direction: column; gap: 8px; }
+.settings-stats-platform-row { border: 1px solid var(--app-border-subtle); border-radius: var(--app-radius-md); background: var(--app-card-bg); min-width: 0; }
+.settings-stats-platform-summary { padding: 12px; cursor: pointer; list-style: none; color: var(--app-text); font-size: .95em; }
+.settings-stats-platform-summary::-webkit-details-marker { display: none; }
+.settings-stats-platform-summary:hover { background: var(--app-hover-bg); border-radius: inherit; }
+.settings-menu:not(.hidden) .settings-stats-platform-summary:focus { outline: 2px solid var(--app-accent-2); outline-offset: -2px; border-radius: inherit; }
+.settings-stats-platform-name { display: flex; align-items: center; gap: 9px; min-width: 0; overflow-wrap: anywhere; }
+.settings-stats-platform-icon { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; flex: 0 0 18px; fill: currentColor; }
+.settings-stats-platform-icon svg { width: 100%; height: 100%; fill: currentColor; }
+.settings-stats-platform-configs, .settings-stats-platform-achievements, .settings-stats-platform-completion { min-width: 0; font-variant-numeric: tabular-nums; }
+.settings-stats-platform-completion { display: flex; flex-direction: column; gap: 6px; }
+.settings-stats-cell-label { display: none; font-size: .85em; color: var(--app-muted); }
+.settings-stats-cell-value { overflow-wrap: anywhere; }
+.settings-stats-row-arrow { width: 6px; height: 6px; border-inline-end: 2px solid var(--app-muted); border-bottom: 2px solid var(--app-muted); transform: rotate(45deg); margin-top: -4px; }
+.settings-stats-platform-row[open] .settings-stats-row-arrow { transform: rotate(225deg); margin-top: 4px; }
+.settings-stats-platform-extra { padding: 0 12px 12px; border-top: 1px solid var(--app-border-subtle); }
+.settings-stats-platform-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 12px 0; }
+.settings-stats-platform-facts > div { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.settings-stats-platform-facts dt { color: var(--app-muted); font-size: .85em; overflow-wrap: anywhere; }
+.settings-stats-platform-facts dd { margin: 0; color: var(--app-text); font-variant-numeric: tabular-nums; }
+.settings-stats-row-coverage, .settings-stats-platform-empty { margin: 8px 0 0; line-height: 1.5; }
+.settings-stats-layout [hidden] { display: none !important; }
+@container library-stats (max-width: 620px) {
+  .settings-stats-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .settings-stats-overview > :last-child { grid-column: 1 / -1; }
+  .settings-stats-state-legend { grid-template-columns: 1fr; }
+  .settings-stats-platform-head { display: none; }
+  .settings-stats-platform-summary { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+  .settings-stats-platform-name { grid-column: 1 / -1; padding-inline-end: 18px; }
+  .settings-stats-platform-completion { grid-column: 1 / -1; }
+  .settings-stats-row-arrow { grid-column: 2; grid-row: 1; justify-self: end; }
+  .settings-stats-cell-label { display: block; margin-bottom: 4px; }
+  .settings-stats-platform-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container library-stats (max-width: 360px) {
+  .settings-stats-overview { grid-template-columns: 1fr; }
+  .settings-stats-filter { flex-basis: 100%; }
+  .settings-stats-sort select { max-width: 100%; flex: 1 1 140px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .settings-stats-progress-bar, .settings-stats-state-bar > span { transition: none; }
+}

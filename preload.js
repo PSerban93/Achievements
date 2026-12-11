@@ -1,4 +1,24 @@
-const { contextBridge, ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer, webFrame } = require("electron");
+contextBridge.exposeInMainWorld("platformApi", {
+  platform: process.platform,
+  decky: enabled => ipcRenderer.invoke("platform:decky", enabled),
+  capabilities: () => ipcRenderer.invoke("platform:capabilities"),
+  prepareCapture: () => ipcRenderer.invoke("platform:prepare-capture"),
+  ...(process.platform === "darwin" ? {
+    checkRecorder: recordTest => ipcRenderer.invoke("platform:recorder-check", { recordTest: recordTest === true }),
+    revealRecorderTest: () => ipcRenderer.invoke("platform:recorder-test-reveal"),
+  } : {}),
+  ...(process.platform === "linux" ? {
+    checkRecorder: recordTest => ipcRenderer.invoke("platform:recorder-check", {recordTest:recordTest===true}),
+    revealRecorderTest: () => ipcRenderer.invoke("platform:recorder-test-reveal"),
+    deckyStatus: () => ipcRenderer.invoke("platform:decky-status"),
+    testDeckyNotification: () => ipcRenderer.invoke("platform:decky-test"),
+  } : {}),
+  sources: () => ipcRenderer.invoke("platform:sources:list"),
+  refreshSources: () => ipcRenderer.invoke("platform:sources:refresh"),
+  addPrefix: () => ipcRenderer.invoke("platform:sources:add-prefix"),
+  removePrefix: root => ipcRenderer.invoke("platform:sources:remove-prefix", root),
+});
 
 contextBridge.exposeInMainWorld("customApi", {
   minimizeWindow: () => ipcRenderer.send("minimize-window"),
@@ -7,8 +27,34 @@ contextBridge.exposeInMainWorld("customApi", {
 });
 let overlayDataHandler = null;
 let lastNotificationPayload = null;
+let notificationRenderPromises = [];
+let notificationStartedToken = null;
+function reportNotificationAnimationStarted(token) {
+  if (!token || token !== lastNotificationPayload?.__notificationLifecycle?.token || token === notificationStartedToken) return;
+  notificationStartedToken = token;
+  document.dispatchEvent(new Event("achievements-notification-started"));
+  ipcRenderer.send("notification-animation-started", { token });
+}
+function reportNotificationRenderFailed(token, error) {
+  if (!token || token !== lastNotificationPayload?.__notificationLifecycle?.token) return;
+  ipcRenderer.send("notification-render-failed", { token, error: String(error?.message || error || "Preset rendering failed").slice(0, 500) });
+}
+function deliverNotification(callback, data) {
+  const token = data?.__notificationLifecycle?.token;
+  if (!token) return callback(data); // Customisation and older callers retain their existing behavior.
+  try { notificationRenderPromises.push(Promise.resolve(callback(data))); }
+  catch (error) { reportNotificationRenderFailed(token, error); }
+}
 ipcRenderer.on("show-notification", (_event, data) => {
   lastNotificationPayload = data;
+  notificationRenderPromises = [];
+  const lifecycle = data?.__notificationLifecycle;
+  if (lifecycle?.token && lifecycle.kind === "native") queueMicrotask(async () => {
+    try {
+      await Promise.all(notificationRenderPromises);
+      reportNotificationAnimationStarted(lifecycle.token);
+    } catch (error) { reportNotificationRenderFailed(lifecycle.token, error); }
+  });
 });
 
 // Existing Default templates in AppData keep their user-edited layout. Add the
@@ -631,6 +677,15 @@ ipcRenderer.on("notification-navigation:disable", () => {
 });
 
 contextBridge.exposeInMainWorld("api", {
+  isMainWindowVisible: () => ipcRenderer.invoke("dashboard:window-visible"),
+  onMainWindowVisibility: callback => {
+    const handler = (_event, visible) => callback(visible === true);
+    ipcRenderer.on("dashboard:window-visibility", handler);
+    return () => ipcRenderer.removeListener("dashboard:window-visibility", handler);
+  },
+  releaseDashboardImageCache: () => {
+    webFrame.clearCache();
+  },
   // Config management
   saveConfig: (config) => ipcRenderer.invoke("saveConfig", config),
   setConfigAchievementLanguage: (configName, language = null) =>
@@ -747,6 +802,8 @@ contextBridge.exposeInMainWorld("api", {
 
   // Presets
   findSelectedConfigPlatinum: (configName) => ipcRenderer.invoke("platinum:find-selected-config", configName),
+  refreshAchievementGroups: (configName) => ipcRenderer.invoke("achievement-groups:refresh", configName),
+  readAchievementGroups: (configName) => ipcRenderer.invoke("achievement-groups:read", configName),
   loadPresets: () => ipcRenderer.invoke("load-presets"),
   loadSanPresets: () => ipcRenderer.invoke("load-san-presets"),
   loadSanDesignerTemplates: () =>
@@ -808,7 +865,7 @@ contextBridge.exposeInMainWorld("api", {
   queueProgressNotification: (data) =>
     ipcRenderer.send("queue-progress-notification", data),
   onNotification: (callback) =>
-    subscribeIpc("show-notification", callback, (_event, data) => {
+    subscribeIpc("show-notification", (data) => deliverNotification(callback, data), (_event, data) => {
       lastNotificationPayload = data;
       return [data];
     }),
@@ -840,7 +897,11 @@ contextBridge.exposeInMainWorld("api", {
     ipcRenderer.invoke("config:select-active", configData),
   toggleOverlay: (selectedConfig) =>
     ipcRenderer.send("toggle-overlay", selectedConfig),
+  reportOverlayInput: type => {
+    if (process.platform === "linux" && ["pointerdown", "click", "wheel"].includes(type)) ipcRenderer.send("overlay:input:renderer", type);
+  },
   previewOverlayOpacity: (value) => ipcRenderer.send("overlay:preview-opacity", value),
+  previewOverlayScale: value => ipcRenderer.send("overlay:preview-scale", value),
   previewOverlayBackgroundTransparency: (value) => ipcRenderer.send("overlay:preview-background-transparency", value),
   syncAchievementTableViewState: (state) =>
     ipcRenderer.send("ach-table:view-state", state),
@@ -929,6 +990,9 @@ contextBridge.exposeInMainWorld("api", {
     subscribeIpc("show-progress", callback, (_event, data) => [data]),
   closeNotificationWindow: () => ipcRenderer.send("close-notification-window"),
   notificationRenderReady: () => ipcRenderer.send("notification-render-ready"),
+  notificationAnimationStarted: (token) => reportNotificationAnimationStarted(token),
+  notificationRenderFailed: (token, error) => reportNotificationRenderFailed(token, error),
+  notificationContentVisible: (details) => ipcRenderer.send("notification-content-visible", details),
   notificationScreenshotReady: (details) => ipcRenderer.send("notification-screenshot-ready", details),
   notificationRecordVisible: (details) => ipcRenderer.send("notification-record-visible", details),
   getReplayStatus: () => ipcRenderer.invoke("record-replay:status"),
@@ -939,6 +1003,7 @@ contextBridge.exposeInMainWorld("api", {
     ipcRenderer.invoke("read-local-image-data-url", filePath),
   getX360RecompArtworkUrls: (appid, variant = "portrait") => ipcRenderer.invoke("covers:x360recomp-art", appid, variant),
   setX360RecompProfile: (configName, profile) => ipcRenderer.invoke("x360recomp:set-profile", { configName, profile }),
+  setPs4RecompProfile: (configName, profile) => ipcRenderer.invoke("ps4recomp:set-profile", { configName, profile }),
   getConfigByName: async (name) => {
     try {
       return await ipcRenderer.invoke("get-config-by-name", name);
@@ -1022,10 +1087,23 @@ contextBridge.exposeInMainWorld("api", {
     ipcRenderer.send("update-overlay-shortcut", combo),
   requestCurrentConfig: () => ipcRenderer.send("request-current-config"),
   getWindowPosition: () => ipcRenderer.invoke("window:get-position"),
+  ...(process.platform === "linux" ? {
+    startLinuxOverlayDrag: () => ipcRenderer.invoke("overlay:drag:start"),
+    moveLinuxOverlayDrag: token => ipcRenderer.send("overlay:drag:move", token),
+    endLinuxOverlayDrag: token => ipcRenderer.send("overlay:drag:end", token),
+  } : {}),
+  ...(process.platform === "darwin" ? {
+    startMacOverlayDrag: () => ipcRenderer.invoke("overlay:mac-drag:start"),
+    moveMacOverlayDrag: token => ipcRenderer.send("overlay:mac-drag:move", token),
+    endMacOverlayDrag: token => ipcRenderer.send("overlay:mac-drag:end", token),
+  } : {}),
   setWindowPosition: (x, y) =>
     ipcRenderer.send("window:set-position", { x, y }),
   setOverlayDragRegionHeight: (height) =>
     ipcRenderer.send("overlay:drag-region", { height }),
+  startOverlayResize: direction => ipcRenderer.invoke("overlay:resize:start", direction),
+  moveOverlayResize: token => ipcRenderer.send("overlay:resize:move", token),
+  endOverlayResize: token => ipcRenderer.send("overlay:resize:end", token),
   requestOverlayFocus: () => ipcRenderer.send("overlay:request-focus"),
   // language
   refreshUILanguage: (language) =>
@@ -1042,6 +1120,7 @@ contextBridge.exposeInMainWorld("api", {
   appNavigationReady: () => ipcRenderer.send("app-navigation:ready"),
   listAchievementMedia: (payload) => ipcRenderer.invoke("achievement-media:list", payload),
   getGameMediaGallery: (configName) => ipcRenderer.invoke("achievement-media:gallery", { configName }),
+  getCaptureThumbnail: (id) => ipcRenderer.invoke("achievement-media:thumbnail", { id }),
   getDashboardGameDetails: (configName) => ipcRenderer.invoke("dashboard:game-details", configName),
   getDashboardArtwork: (configName) => ipcRenderer.invoke("dashboard:artwork", configName),
   getGameArtworkSources: (payload) => ipcRenderer.invoke("artwork:sources", payload),
@@ -1061,6 +1140,9 @@ contextBridge.exposeInMainWorld("api", {
   getBootStatus: () => ipcRenderer.invoke("boot:status"),
   getAppVersion: () => ipcRenderer.invoke("app:get-version"),
   exportProfileBackup: () => ipcRenderer.invoke("profile-backup:export"),
+  getAutomaticBackupStatus: () => ipcRenderer.invoke("profile-backup:auto-status"),
+  chooseAutomaticBackupDirectory: () => ipcRenderer.invoke("profile-backup:auto-directory"),
+  runAutomaticBackup: () => ipcRenderer.invoke("profile-backup:auto-run"),
   chooseProfileBackupRestore: () =>
     ipcRenderer.invoke("profile-backup:choose-restore"),
   restoreProfileBackup: (token) =>
@@ -1120,6 +1202,8 @@ contextBridge.exposeInMainWorld("api", {
     subscribeIpc("playtime:last-played-updated", callback, (_event, payload) => [payload]),
   setTotalPlaytime: (configName, totalMs) =>
     ipcRenderer.invoke("playtime:set-total", { configName, totalMs }),
+  setLastPlayed: (configName, lastPlayedAt) =>
+    ipcRenderer.invoke("playtime:set-last-played", { configName, lastPlayedAt }),
   setDashboardOpen: (state) => ipcRenderer.invoke("dashboard:set-open", state),
   isDashboardOpen: () => ipcRenderer.invoke("dashboard:is-open"),
   dashboardReady: () => ipcRenderer.send("dashboard:ready"),
@@ -1132,6 +1216,9 @@ contextBridge.exposeInMainWorld("api", {
     return () =>
       ipcRenderer.removeListener("overlay-controller-runtime-state", handler);
   },
+  ...(process.platform === "linux" ? {
+    getLinuxControllerSnapshot: () => ipcRenderer.invoke("controller:linux-main-snapshot"),
+  } : {}),
   onAppUpdateAvailable: (callback) => {
     if (typeof callback !== "function") return () => {};
     const handler = (_event, data) => callback(data);
@@ -1269,6 +1356,9 @@ contextBridge.exposeInMainWorld("electron", {
         "boot:onboarding:apply-selection",
         "boot:onboarding:skip-all",
         "profile-backup:export",
+        "profile-backup:auto-status",
+        "profile-backup:auto-directory",
+        "profile-backup:auto-run",
         "profile-backup:choose-restore",
         "profile-backup:restore",
       ];
@@ -1296,7 +1386,7 @@ contextBridge.exposeInMainWorld("autoConfigApi", {
       ipcRenderer.on("show-notification", (_e, data) => {
         const raw = data?.iconPath || data?.icon || "";
         const normalized = raw ? normalizeFileUrl(raw) : "";
-        cb({
+        deliverNotification(cb, {
           ...data,
           icon: normalized,
           iconPath: normalized,

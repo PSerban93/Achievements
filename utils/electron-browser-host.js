@@ -5,6 +5,9 @@ function startBrowserHost() {
   const { app, BrowserWindow, session } = require("electron");
   const profile = process.env.ACHIEVEMENTS_BROWSER_PROFILE;
   if (!profile || !process.send) { app.exit(1); return; }
+  // This is a separate helper process, not another user-facing app instance.
+  // Accessory mode keeps headed extraction windows usable without a Dock icon.
+  if (process.platform === "darwin") app.setActivationPolicy("accessory");
   app.setPath("userData", profile);
   app.setPath("sessionData", profile);
   app.on("window-all-closed", () => {});

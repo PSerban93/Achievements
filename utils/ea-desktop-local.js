@@ -3,10 +3,11 @@ const os = require("os");
 const path = require("path");
 const axios = require("axios");
 const { createLogger } = require("./logger");
+const { sourceContextForPath, resolveGuestPath, casePath } = require("./platform-source-paths");
 
 const eaLogger = createLogger("ea-local");
 
-const DEFAULT_EA_LOGS_ROOT = process.env.LOCALAPPDATA
+const DEFAULT_EA_LOGS_ROOT = process.platform === "win32" && process.env.LOCALAPPDATA
   ? path.join(
       process.env.LOCALAPPDATA,
       "Electronic Arts",
@@ -134,7 +135,7 @@ function mergeGameInfo(target, patch) {
     processName:
       patch.processName ||
       target.processName ||
-      (patch.exePath ? path.basename(patch.exePath) : ""),
+      (patch.exePath ? path.win32.basename(patch.exePath.replace(/\//g, "\\")) : ""),
     slug: patch.slug || target.slug || "",
     order:
       Number.isFinite(Number(patch.order)) && Number(patch.order) >= 0
@@ -220,6 +221,8 @@ function resolveEaOfficialLogsRoots(rootPath) {
 }
 
 function resolveEaOfficialVerboseLogPath(input, options = {}) {
+  const hint = typeof input === "string" ? input : input?.save_path || input?.ea_log_file;
+  const context = sourceContextForPath(hint || options.sourcePath || options.logsRoot, { ...options, winePrefix: input?.wine_prefix || options.winePrefix });
   const explicitFile = String(
     options?.logFilePath ||
       options?.eaLogFile ||
@@ -228,6 +231,7 @@ function resolveEaOfficialVerboseLogPath(input, options = {}) {
       input?.eaLogFile ||
       "",
   ).trim();
+  if (context && explicitFile) sourceContextForPath(explicitFile, { sourceContext: context });
   if (explicitFile && fs.existsSync(explicitFile)) {
     return explicitFile;
   }
@@ -237,7 +241,7 @@ function resolveEaOfficialVerboseLogPath(input, options = {}) {
       ? input
       : String(input?.save_path || options?.savePath || "").trim();
   const roots = resolveEaOfficialLogsRoots(
-    savePath || options?.logsRoot || options?.rootPath || "",
+    savePath || options?.logsRoot || options?.rootPath || (context?.folders?.LOCALAPPDATA ? casePath(context.folders.LOCALAPPDATA, ["Electronic Arts", "EA Desktop", "Logs"]) : ""),
   );
   for (const logsRoot of roots) {
     const candidate = path.join(logsRoot, EA_VERBOSE_LOG_NAME);
@@ -279,8 +283,9 @@ function resolveEaOfficialVerboseLogBundle(input, options = {}) {
   };
 }
 
-function readEaDesktopVerboseLog(logFilePath) {
-  const bundle = resolveEaOfficialVerboseLogBundle(logFilePath);
+function readEaDesktopVerboseLog(logFilePath, options = {}) {
+  const context = sourceContextForPath(logFilePath, options);
+  const bundle = resolveEaOfficialVerboseLogBundle(logFilePath, options);
   const filePath = String(bundle?.filePath || logFilePath || "").trim();
   const filePaths = Array.isArray(bundle?.filePaths) ? bundle.filePaths : [];
   if (!filePaths.length) {
@@ -298,12 +303,12 @@ function readEaDesktopVerboseLog(logFilePath) {
     .map((candidatePath) => {
       try {
         const stat = fs.statSync(candidatePath);
-        return `${candidatePath.toLowerCase()}:${Number(stat.mtimeMs || 0)}:${Number(stat.size || 0)}`;
+        return `${process.platform === "win32" ? candidatePath.toLowerCase() : candidatePath}:${Number(stat.mtimeMs || 0)}:${Number(stat.size || 0)}`;
       } catch {
         return `${candidatePath.toLowerCase()}:missing`;
       }
     })
-    .join("|");
+    .join("|") + (context ? `|${context.root}|${context.user}` : "");
   if (cachedVerboseLog.cacheKey === cacheKey && cachedVerboseLog.parsed) {
     return cachedVerboseLog.parsed;
   }
@@ -436,6 +441,9 @@ function readEaDesktopVerboseLog(logFilePath) {
     }
   }
 
+  if (context) for (const [id, info] of gameInfoByContentId) gameInfoByContentId.set(id, { ...info,
+    installPath: resolveGuestPath(context, info.installPath), exePath: resolveGuestPath(context, info.exePath), cwd: resolveGuestPath(context, info.cwd),
+    processName: info.processName ? path.win32.basename(info.processName.replace(/\//g, "\\")) : "" });
   const achievementSets = new Map();
   const setRegex = /<AchievementSet\b([^>]*)>([\s\S]*?)<\/AchievementSet>/gi;
   let setMatch = null;
@@ -583,7 +591,7 @@ function listEaOfficialAchievementSets(rootPath, options = {}) {
   for (const logsRoot of roots) {
     const logFilePath = resolveEaOfficialVerboseLogPath(logsRoot, options);
     if (!logFilePath) continue;
-    const parsed = readEaDesktopVerboseLog(logFilePath);
+    const parsed = readEaDesktopVerboseLog(logFilePath, options);
     for (const entry of parsed.achievementSets.values()) {
       if (!entry?.appid || !entry?.achievementSet) continue;
       const key = `${entry.appid}:${entry.achievementSet}`;
@@ -620,7 +628,7 @@ function resolveEaOfficialAchievementSetForAppId(appid, options = {}) {
   const logFilePath =
     String(options?.logFilePath || "").trim() ||
     resolveEaOfficialVerboseLogPath(options?.savePath || options?.logsRoot || "", options);
-  const parsed = options?.parsedLog || readEaDesktopVerboseLog(logFilePath);
+  const parsed = options?.parsedLog || readEaDesktopVerboseLog(logFilePath, options);
   if (!parsed?.achievementSets || !(parsed.achievementSets instanceof Map)) {
     return null;
   }
@@ -643,15 +651,17 @@ function resolveEaOfficialAchievementSetForAppId(appid, options = {}) {
 }
 
 function resolveEaOfficialVerboseLogForConfig(config = {}, options = {}) {
+  const sourceContext = sourceContextForPath(config.save_path || config.ea_log_file, { ...options, winePrefix: config.wine_prefix || options.winePrefix });
   const appid = String(config?.appid || "").trim();
   if (appid && !/^\d+$/.test(appid)) return null;
-  const logFilePath = resolveEaOfficialVerboseLogPath(config, options);
+  const logFilePath = resolveEaOfficialVerboseLogPath(config, { ...options, sourceContext });
   if (!logFilePath) return null;
   const logsRoot = path.dirname(logFilePath);
   return {
     appid,
     logFilePath,
     logsRoot,
+    ...(sourceContext ? { sourceContext } : {}),
   };
 }
 
@@ -707,6 +717,7 @@ async function ensureEaOfficialSchema(appid, schemaDir, options = {}) {
           options?.savePath || options?.logsRoot || "",
           options,
         ),
+      options,
     );
   const entry =
     options?.entry ||

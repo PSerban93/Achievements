@@ -4,11 +4,16 @@
     <meta charset="UTF-8" />
     <title>Achievements Overlay</title>
     <link rel="stylesheet" href="assets/vendor/fontawesome/css/all.min.css" />
+    <link rel="stylesheet" href="utils/controller-button-icons.css" />
+    <link rel="stylesheet" href="utils/trophy-mode.css" />
     <script src="utils/app-theme.js"></script>
+    <script src="utils/controller-button-icons.js"></script>
     <script src="utils/trophy-mode.js"></script>
     <script src="utils/achievement-order.js"></script>
     <script src="utils/overlay-opacity.js"></script>
     <script src="utils/achievement-pins-view.js"></script>
+    <script src="utils/achievement-groups-view.js"></script>
+    <link rel="stylesheet" href="utils/achievement-groups.css" />
     <link rel="stylesheet" href="utils/achievement-pins.css" />
     <script>
       (() => {
@@ -105,6 +110,8 @@
         --dracula-red: var(--app-danger);
         --dracula-yellow: var(--app-attention);
         --scrollbar-size: 8px;
+        --overlay-resize-gutter: 0px;
+        --overlay-resize-edge: var(--overlay-resize-gutter);
       }
 
       :root[data-theme="dark"] {
@@ -250,6 +257,8 @@
         font-family: "Segoe UI", Tahoma, Geneva, Verdana, sans-serif;
         color: var(--dracula-foreground);
         height: 100vh;
+        width: 100%;
+        box-sizing: border-box;
       }
 
       body.overlay-hidden .overlay-shell {
@@ -276,14 +285,50 @@
         background: var(--dracula-pink) !important;
       }
 
+      .overlay-controller-focus {
+        outline: 2px solid var(--dracula-cyan, #8be9fd) !important;
+        outline-offset: -3px;
+      }
+      .overlay-controller-hint {
+        --controller-button-size: 20px;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 4px 8px;
+        padding: 5px 10px;
+        font-size: 11px;
+        line-height: 1.5;
+        color: var(--dracula-foreground);
+      }
+      .overlay-controller-hint[hidden] { display: none; }
+      .overlay-controller-hint-item { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+      .overlay-controller-buttons { display: inline-flex; align-items: center; gap: 3px; }
+      .overlay-controller-hint kbd {
+        direction: ltr;
+        unicode-bidi: isolate;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 19px;
+        padding: 1px 4px;
+        border: 1px solid var(--dracula-purple);
+        border-radius: 5px;
+        font: inherit;
+        font-weight: 700;
+      }
       .overlay-shell {
+        position: absolute;
+        inset: var(--overlay-resize-gutter);
         display: flex;
         flex-direction: column;
-        height: 100vh;
+        height: auto;
+        width: auto;
+        min-height: 0;
+        box-sizing: border-box;
       }
 
       body.overlay-compact .overlay-shell {
-        height: calc(var(--overlay-top-height, 0px) + 240px);
+        height: auto;
       }
 
       .overlay-container {
@@ -304,9 +349,41 @@
       }
 
       body.overlay-compact .overlay-container {
-        max-height: 240px;
         overflow-y: hidden;
       }
+
+      .overlay-resize-handles {
+        position: fixed;
+        inset: 0;
+        z-index: 99;
+        pointer-events: none;
+      }
+      .overlay-resize-handles[hidden], .overlay-resize-handle[hidden] { display: none; }
+      .overlay-resize-handle {
+        position: absolute;
+        width: 22px;
+        height: 22px;
+        pointer-events: auto;
+        touch-action: none;
+      }
+      .overlay-resize-handle[data-resize-direction="n"], .overlay-resize-handle[data-resize-direction="s"] { left: 22px; right: 22px; width: auto; height: var(--overlay-resize-edge); cursor: ns-resize; }
+      .overlay-resize-handle[data-resize-direction="e"], .overlay-resize-handle[data-resize-direction="w"] { top: 22px; bottom: 22px; height: auto; width: var(--overlay-resize-edge); cursor: ew-resize; }
+      .overlay-resize-handle:hover { background-color: color-mix(in srgb, var(--dracula-purple) 18%, transparent); }
+      .overlay-resize-handle[data-resize-direction="n"], .overlay-resize-handle[data-resize-direction="nw"], .overlay-resize-handle[data-resize-direction="ne"] { top: 0; }
+      .overlay-resize-handle[data-resize-direction="s"], .overlay-resize-handle[data-resize-direction="sw"], .overlay-resize-handle[data-resize-direction="se"] { bottom: 0; }
+      .overlay-resize-handle[data-resize-direction="w"], .overlay-resize-handle[data-resize-direction="nw"], .overlay-resize-handle[data-resize-direction="sw"] { left: 0; }
+      .overlay-resize-handle[data-resize-direction="e"], .overlay-resize-handle[data-resize-direction="ne"], .overlay-resize-handle[data-resize-direction="se"] { right: 0; }
+      .overlay-resize-handle[data-resize-direction="nw"], .overlay-resize-handle[data-resize-direction="se"] { cursor: nwse-resize; }
+      .overlay-resize-handle[data-resize-direction="ne"], .overlay-resize-handle[data-resize-direction="sw"] { cursor: nesw-resize; }
+      .overlay-resize-handle[data-resize-direction="nw"] { background: linear-gradient(135deg, transparent 36%, var(--dracula-purple) 37%, var(--dracula-purple) 43%, transparent 44%); }
+      .overlay-resize-handle[data-resize-direction="se"] { background: linear-gradient(135deg, transparent 56%, var(--dracula-purple) 57%, var(--dracula-purple) 63%, transparent 64%); }
+      .overlay-resize-handle[data-resize-direction="ne"] { background: linear-gradient(45deg, transparent 56%, var(--dracula-purple) 57%, var(--dracula-purple) 63%, transparent 64%); }
+      .overlay-resize-handle[data-resize-direction="sw"] { background: linear-gradient(45deg, transparent 36%, var(--dracula-purple) 37%, var(--dracula-purple) 43%, transparent 44%); }
+      .overlay-resize-handle[data-resize-direction="nw"] { clip-path: polygon(0 0, 100% 0, 100% var(--overlay-resize-gutter), var(--overlay-resize-gutter) var(--overlay-resize-gutter), var(--overlay-resize-gutter) 100%, 0 100%); }
+      .overlay-resize-handle[data-resize-direction="ne"] { clip-path: polygon(0 0, 100% 0, 100% 100%, calc(100% - var(--overlay-resize-gutter)) 100%, calc(100% - var(--overlay-resize-gutter)) var(--overlay-resize-gutter), 0 var(--overlay-resize-gutter)); }
+      .overlay-resize-handle[data-resize-direction="sw"] { clip-path: polygon(0 0, var(--overlay-resize-gutter) 0, var(--overlay-resize-gutter) calc(100% - var(--overlay-resize-gutter)), 100% calc(100% - var(--overlay-resize-gutter)), 100% 100%, 0 100%); }
+      .overlay-resize-handle[data-resize-direction="se"] { clip-path: polygon(calc(100% - var(--overlay-resize-gutter)) 0, 100% 0, 100% 100%, 0 100%, 0 calc(100% - var(--overlay-resize-gutter)), calc(100% - var(--overlay-resize-gutter)) calc(100% - var(--overlay-resize-gutter))); }
+
 
       .overlay-container::-webkit-scrollbar {
         width: 6px;
@@ -384,6 +461,11 @@
       .overlay-filter {
         position: relative;
         min-width: 0;
+        display: flex;
+      }
+
+      .overlay-filter[data-filter="groupView"] {
+        grid-column: 1 / -1;
       }
 
       .overlay-filter-trigger {
@@ -406,7 +488,9 @@
       .overlay-filter-label {
         color: var(--dracula-cyan);
         font-weight: 600;
-        flex-shrink: 0;
+        min-width: 0;
+        max-width: 50%;
+        overflow-wrap: anywhere;
       }
 
       .overlay-filter-value {
@@ -581,6 +665,7 @@
         height: 48px;
         border-radius: 6px;
         object-fit: cover;
+        -webkit-user-drag: none;
         border: 1px solid var(--dracula-comment);
         transition:
           box-shadow 0.2s ease,
@@ -786,8 +871,8 @@
         position: fixed;
         z-index: 100;
         padding: 6px;
-        max-width: calc(100vw - 16px);
-        max-height: calc(100vh - 16px);
+        max-width: calc(100vw - 16px - 2 * var(--overlay-resize-gutter));
+        max-height: calc(100vh - 16px - 2 * var(--overlay-resize-gutter));
         overflow: auto;
       }
       .overlay-action-menu button,
@@ -816,7 +901,7 @@
       }
       .overlay-action-backdrop {
         position: fixed;
-        inset: 0;
+        inset: var(--overlay-resize-gutter);
         z-index: 101;
         background: #0008;
         display: grid;
@@ -826,7 +911,7 @@
       .overlay-action-panel {
         padding: 16px;
         width: 100%;
-        max-height: calc(100vh - 24px);
+        max-height: calc(100vh - 24px - 2 * var(--overlay-resize-gutter));
         overflow: auto;
       }
       .overlay-action-panel h3 {
@@ -857,9 +942,9 @@
       .overlay-action-notice {
         position: fixed;
         z-index: 102;
-        bottom: 12px;
-        left: 12px;
-        right: 12px;
+        bottom: calc(12px + var(--overlay-resize-gutter));
+        left: calc(12px + var(--overlay-resize-gutter));
+        right: calc(12px + var(--overlay-resize-gutter));
         padding: 12px;
         font-size: 13px;
         pointer-events: none;
@@ -871,6 +956,12 @@
       #overlayAchievementDialog[hidden],
       #overlayAchievementNotice[hidden] {
         display: none;
+      }
+      @media (max-width: 420px) {
+        .achievement-item { display: grid; grid-template-columns: 50px minmax(0, 1fr); gap: 8px 12px; align-items: start; }
+        .achievement-status { grid-column: 2; flex-direction: row; flex-wrap: wrap; gap: 4px 12px; align-items: center; max-width: none; text-align: start; }
+        .achievement-rarity.trophy-mode-rarity { flex-basis:100%; justify-content:start; }
+        .achievement-icon { align-self: start; }
       }
     </style>
   </head>
@@ -924,7 +1015,23 @@
     </div>
 
     <script src="utils/i18n-ui.js"></script>
+    <div id="overlayResizeHandles" class="overlay-resize-handles" hidden aria-hidden="true">
+      <div class="overlay-resize-handle" data-resize-direction="n" title="Resize overlay" data-i18n-title="overlay.resize"></div>
+      <div class="overlay-resize-handle" data-resize-direction="ne" title="Resize overlay" data-i18n-title="overlay.resize"></div>
+      <div class="overlay-resize-handle" data-resize-direction="e" title="Resize overlay" data-i18n-title="overlay.resize"></div>
+      <div id="overlayResizeHandle" class="overlay-resize-handle" data-resize-direction="se" title="Resize overlay" data-i18n-title="overlay.resize"></div>
+      <div class="overlay-resize-handle" data-resize-direction="s" title="Resize overlay" data-i18n-title="overlay.resize"></div>
+      <div class="overlay-resize-handle" data-resize-direction="sw" title="Resize overlay" data-i18n-title="overlay.resize"></div>
+      <div class="overlay-resize-handle" data-resize-direction="w" title="Resize overlay" data-i18n-title="overlay.resize"></div>
+      <div class="overlay-resize-handle" data-resize-direction="nw" title="Resize overlay" data-i18n-title="overlay.resize"></div>
+    </div>
+    <link rel="stylesheet" href="utils/manual-achievement-time.css" />
+    <script src="utils/manual-achievement-time.js"></script>
     <script src="utils/overlay-achievement-actions.js"></script>
+    <script src="utils/overlay-controller-navigation.js"></script>
+    <script src="utils/linux-overlay-drag-view.js"></script>
+    <script src="utils/macos-overlay-drag-view.js"></script>
+    <script src="utils/overlay-resize-view.js"></script>
     <script>
       let overlayLang = "english";
       let overlayUiLang = "english";
@@ -981,6 +1088,15 @@
 
       const overlayFilterDefinitions = [
         {
+          key: "groupView",
+          label: ["achievementGroups.view", "View"],
+          title: ["achievementGroups.view", "View"],
+          options: [
+            ["grouped", "achievementGroups.viewGrouped", "By groups"],
+            ["flat", "achievementGroups.viewFlat", "Unified list"],
+          ],
+        },
+        {
           key: "status",
           label: ["achievements.statusFilterLabel", "Status"],
           title: ["aria.achFilterStatusBtn", "Status filter"],
@@ -1030,6 +1146,7 @@
         },
       ];
       const overlayFilterControls = new Map();
+      let overlayControllerNavigation = null;
       let overlayViewStateVersion = 0;
 
       function closeOverlayFilterMenus(exceptKey = null) {
@@ -1052,12 +1169,12 @@
         for (const definition of overlayFilterDefinitions) {
           const control = overlayFilterControls.get(definition.key);
           if (!control) continue;
-          const value = overlayAchievementTableViewState[definition.key];
+          const value = definition.key === "groupView" ? achievementGroupsView.getMode() : overlayAchievementTableViewState[definition.key];
           control.label.textContent = tUi(...definition.label);
           control.trigger.title = tUi(...definition.title);
           control.trigger.classList.toggle(
             "is-active",
-            value !== (definition.key === "status" ? "all" : "off"),
+            value !== (definition.key === "groupView" ? "grouped" : definition.key === "status" ? "all" : "off"),
           );
           for (const [
             index,
@@ -1081,9 +1198,15 @@
           "overlay.noFilterResults",
           "No achievements match the selected filter.",
         );
+        overlayControllerNavigation?.refreshHint();
       }
 
       function chooseOverlayFilter(key, value) {
+        if (key === "groupView") {
+          closeOverlayFilterMenus();
+          void achievementGroupsView.chooseMode(value);
+          return;
+        }
         if (key === "status") {
           overlayAchievementTableViewState.status =
             normalizeOverlayAchievementTableStatus(value);
@@ -1107,6 +1230,7 @@
         for (const definition of overlayFilterDefinitions) {
           const group = document.createElement("div");
           group.className = "overlay-filter";
+          group.dataset.filter = definition.key;
           const trigger = document.createElement("button");
           trigger.type = "button";
           trigger.className = "overlay-filter-trigger";
@@ -1326,6 +1450,12 @@
           currentDataHash = null;
           await loadAchievements(name);
         },
+      });
+      overlayControllerNavigation = window.createOverlayControllerNavigation({
+        api: window.api, actions: overlayAchievementActions,
+        list: document.getElementById("achievements-list"),
+        top: document.querySelector(".overlay-top"),
+        getConfig: () => currentConfigName, t: tUi,
       });
       const achievementPinsView = window.createAchievementPinsView({
         api: window.api, getConfig: () => currentConfigName,
@@ -1627,6 +1757,7 @@
           gold: ["trophyTier.gold", "Gold"],
           silver: ["trophyTier.silver", "Silver"],
           bronze: ["trophyTier.bronze", "Bronze"],
+          platinum: ["rarityPlatinum", "Platinum"],
         };
         const entry = labels[tier];
         return entry ? tUi(entry[0], entry[1]) : "";
@@ -1784,6 +1915,14 @@
         return fallback;
       }
 
+      const achievementGroupsView = window.createAchievementGroupsView({
+        container: document.getElementById("achievements-list"),
+        getConfig: () => currentConfigName,
+        refilter: () => applyOverlayAchievementViewState(),
+        t: (key, fallback) => tUi(key, fallback),
+        getLanguage: () => overlayLang,
+        onModeChange: () => updateOverlayFilterControls(),
+      });
       function applyOverlayAchievementViewState() {
         const achievementsList = document.getElementById("achievements-list");
         if (!achievementsList) return;
@@ -1814,6 +1953,7 @@
         });
         filteredEmpty.hidden =
           visibleCount > 0 || achievementsList.style.display === "none";
+        achievementGroupsView.apply();
       }
 
       function clearNotificationNavigationTarget() {
@@ -1876,6 +2016,7 @@
             String(candidate?.dataset?.achievementName || "") === achievementId,
         );
         pendingNotificationNavigation = null;
+        achievementGroupsView.reveal(achievementId);
         if (!item || item.style.display === "none") {
           reportNotificationNavigationResult(
             pending,
@@ -2035,8 +2176,10 @@
           );
           const isSameConfig = currentConfigName === configName;
           const isSameHash = currentDataHash === newHash;
+          achievementGroupsView.setData(configName, achievementsDataObj.achievementGroups, achievementsDataObj.achievementGroupsSupported);
           if (isSameConfig && isSameHash) {
             if (achievementPinsView.setData(configName, savedAchievementsObj?.achievementPins)) achievementPinsView.refresh();
+            else applyOverlayAchievementViewState();
             flushPendingNotificationNavigation();
             return;
           }
@@ -2111,16 +2254,13 @@
                 achievement?.trophyType || achievement?.trophy_type,
               ) !== null;
             const trophyModeLabel =
-              trophyModeEnabled && !hasNativeTrophyType
+              trophyModeEnabled
                 ? getTrophyModeTierLabel(trophyModeTier)
                 : "";
             const rarityText = formatRarityPercent(achievement, {
               includeNativeTrophyType:
                 !trophyModeEnabled || hasNativeTrophyType,
             });
-            const trophyModeHTML = trophyModeLabel
-              ? `${resolveRarityPercent(achievement) !== null ? `${rarityText} - ` : ""}<span class="trophy-tier-label trophy-tier-${trophyModeTier}">${trophyModeLabel}</span>`
-              : "";
             const nativeTrophyTier = hasNativeTrophyType
               ? resolveTrophyModeDisplayTier(achievement, {
                   useNativeTrophyType: true,
@@ -2129,7 +2269,7 @@
             const nativeTrophyHTML = hasNativeTrophyType
               ? `<span class="trophy-tier-label trophy-tier-${nativeTrophyTier}">${rarityText}</span>`
               : rarityText;
-            const rarityHTML = `<div class="achievement-rarity">${trophyModeHTML || nativeTrophyHTML}</div>`;
+            const rarityHTML = `<div class="achievement-rarity">${trophyModeLabel ? "" : nativeTrophyHTML}</div>`;
             const saved =
               savedAchievementsObj?.achievements?.[achievement.name];
             const isUnlocked = !!saved?.earned;
@@ -2176,6 +2316,7 @@
             const listItem = document.createElement("li");
             listItem.className = "achievement-item";
             listItem.dataset.achievementName = String(achievement.name);
+            listItem.dataset.syntheticPlatinum = achievement.synthetic_platinum === true ? "1" : "0";
             listItem.dataset.platinum = AchievementOrder.isPlatinum(achievement)
               ? "1"
               : "0";
@@ -2217,6 +2358,14 @@
             ${rarityHTML}
           </div>
         `;
+            if (trophyModeLabel) {
+              TrophyMode.renderTierRarity(listItem.querySelector(".achievement-rarity"), {
+                tier: trophyModeTier,
+                label: trophyModeLabel,
+                rarityText: resolveRarityPercent(achievement) !== null
+                  ? formatRarityPercent(achievement, { includeNativeTrophyType: false }) : "",
+              });
+            }
             const descriptionEl = listItem.querySelector(
               ".achievement-description",
             );
@@ -2241,6 +2390,7 @@
             achievementsList.appendChild(listItem);
 
             const imgEl = listItem.querySelector("img.achievement-icon");
+            if (imgEl) imgEl.draggable = false;
             if (imgEl && rarityGlowTierClass) {
               imgEl.classList.add(rarityGlowTierClass);
             }
@@ -2456,80 +2606,36 @@
         setOverlayVisible(!!visible, source);
       });
 
+      const linuxOverlayDragView = window.platformApi?.platform === "linux" ? window.AchievementsLinuxOverlayDrag.attach({
+        handle: document.querySelector(".overlay-header"), api: window.api,
+      }) : null;
+      const macOverlayDragView = window.platformApi?.platform === "darwin" ? window.AchievementsMacOverlayDrag.attach({
+        handle: document.querySelector(".overlay-header"), api: window.api,
+      }) : null;
+      const overlayResizeView = window.OverlayResizeView.attach({ container: document.getElementById("overlayResizeHandles"), handles: document.querySelectorAll(".overlay-resize-handle"), api: window.api, nativePointer: ["linux", "win32"].includes(window.platformApi?.platform) });
       window.api.on("overlay:interactive-state", (payload) => {
+        overlayResizeView.setInteractive(payload?.interactive === true);
+        linuxOverlayDragView?.setInteractive(payload?.interactive === true);
+        macOverlayDragView?.setInteractive(payload?.interactive === true);
         overlayAchievementActions.setInteractive(payload?.interactive === true);
         if (payload?.interactive === false) closeOverlayFilterMenus();
       });
 
-      function setupOverlayDrag() {
-        const dragHandle = document.querySelector(".overlay-header");
-        if (!dragHandle) return;
-        if (
-          !window.api ||
-          typeof window.api.getWindowPosition !== "function" ||
-          typeof window.api.setWindowPosition !== "function" ||
-          typeof window.api.startOverlayDrag !== "function" ||
-          typeof window.api.endOverlayDrag !== "function"
-        ) {
-          return;
-        }
-
-        let dragActive = false;
-
-        const endDrag = () => {
-          if (!dragActive) return;
-          dragActive = false;
-          window.api.endOverlayDrag();
-          try {
-            window.removeEventListener("mouseup", endDrag, true);
-            document.removeEventListener("mouseup", endDrag, true);
-          } catch {}
-        };
-
-        const startDrag = async (event) => {
-          if (event.button !== 0) return;
-          event.preventDefault();
-          if (dragActive) return;
-
-          let winX = Number(window.screenX);
-          let winY = Number(window.screenY);
-          try {
-            const pos = await window.api.getWindowPosition();
-            if (Array.isArray(pos) && pos.length >= 2) {
-              const px = Number(pos[0]);
-              const py = Number(pos[1]);
-              if (Number.isFinite(px) && Number.isFinite(py)) {
-                winX = px;
-                winY = py;
-              }
-            }
-          } catch {}
-
-          if (!Number.isFinite(winX) || !Number.isFinite(winY)) return;
-
-          const sx = Number(event.screenX);
-          const sy = Number(event.screenY);
-          const cx = Number(event.clientX);
-          const cy = Number(event.clientY);
-          const screenX = Number.isFinite(sx) ? sx : winX + cx;
-          const screenY = Number.isFinite(sy) ? sy : winY + cy;
-
-          if (!Number.isFinite(screenX) || !Number.isFinite(screenY)) return;
-
-          const offsetX = screenX - winX;
-          const offsetY = screenY - winY;
-          if (!Number.isFinite(offsetX) || !Number.isFinite(offsetY)) return;
-
-          dragActive = true;
-          window.api.startOverlayDrag({ offsetX, offsetY });
-          window.addEventListener("mouseup", endDrag, true);
-          document.addEventListener("mouseup", endDrag, true);
-        };
-
-        dragHandle.addEventListener("mousedown", startDrag, true);
-        document.addEventListener("visibilitychange", () => {
-          if (document.hidden) endDrag();
+      if (window.platformApi?.platform === "linux") {
+        let inputMode = false;
+        const reported = new Set();
+        window.api.on("overlay:interactive-state", payload => {
+          const next = payload?.interactive === true;
+          if (next !== inputMode) reported.clear();
+          inputMode = next;
         });
+        let lastInputReport = 0;
+        for (const type of ["pointerdown", "click", "wheel"]) document.addEventListener(type, () => {
+          if (!inputMode) return;
+          const time = performance.now();
+          if (reported.has(type) && time - lastInputReport < 100) return;
+          lastInputReport = time; reported.add(type); window.api.reportOverlayInput(type);
+        }, { capture: true, passive: true });
       }
 
       function setupOverlayKeyboardScroll() {

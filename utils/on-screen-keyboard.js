@@ -25,11 +25,21 @@
       [[["Esc", "kbd"], [ps ? "◯" : "B", ps ? "btn ps-circle" : "btn xb-b"]], text("cancel", "Cancel")]];
     modal.querySelector(".osk-hint").replaceChildren(...rows.map(([tokens, label]) => {
       const group=make("span","ctl " + (ps?"ctl-ps":"ctl-xb"));
-      for(const [value,cls] of tokens)group.append(make(cls==="kbd"?"kbd":"span",cls==="kbd"?"":cls,value));
+      for(const [value,cls] of tokens) {
+        const badge=make(cls==="kbd"?"kbd":"span",cls==="kbd"?"":cls,value);
+        window.ControllerButtonIcons?.applyBadge(badge, { playstation: ps });
+        group.append(badge);
+      }
       group.append(document.createTextNode(label)); return group;
     }));
   }
-  function hydrate(prefs) { if (!preferencePending) enabled = prefs?.onScreenKeyboardEnabled === true; if (setting) setting.checked = enabled; if (!enabled) close(); }
+  function setEnabled(value) {
+    const changed = enabled !== value;
+    enabled = value;
+    if (!enabled) close();
+    if (changed) document.dispatchEvent(new Event("osk:enabled-changed"));
+  }
+  function hydrate(prefs) { if (!preferencePending) setEnabled(prefs?.onScreenKeyboardEnabled === true); if (setting) setting.checked = enabled; }
   function mountSettings(parent) {
     if (setting) return;
     const control = make("div", "osk-setting"), row = make("div", "checkbox-control");
@@ -251,7 +261,7 @@
     else if (event.key.length===1 && !event.ctrlKey && !event.metaKey && !event.altKey) { event.preventDefault(); insert(event.key); }
   }, true);
   function saveSetting() {
-    enabled=setting.checked; if(!enabled)close(); const value=enabled, ticket=++preferenceRevision; preferencePending=true;
+    setEnabled(setting.checked); const value=enabled, ticket=++preferenceRevision; preferencePending=true;
     saving=saving.then(async()=>{
       await window.api.savePreferences({onScreenKeyboardEnabled:value});
       if(ticket===preferenceRevision){preferencePending=false;const prefs=await window.api.loadPreferences();window.__preferencesCache={...(window.__preferencesCache||{}),...prefs};hydrate(prefs);}
@@ -260,6 +270,6 @@
       if(ticket===preferenceRevision){preferencePending=false;void window.api.loadPreferences().then(hydrate).catch(console.warn);}
     });
   }
-  window.OnScreenKeyboard={open,close,action,isOpen,isEditing:field=>isOpen()&&target===field,hydrate,mountSettings};
+  window.OnScreenKeyboard={open,close,action,isOpen,isEnabled:()=>enabled,isEditing:field=>isOpen()&&target===field,hydrate,mountSettings};
   void window.api.loadPreferences().then(hydrate).catch(console.warn);
 })();

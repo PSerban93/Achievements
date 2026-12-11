@@ -1,3 +1,4 @@
+const { groupPlatform } = require("./config-platform-groups");
 function normalizeAppIdValue(value) {
   const trimmed = String(value || "").trim();
   if (!trimmed) return "";
@@ -19,7 +20,7 @@ function normalizeBlacklistPlatformValue(value) {
   const trimmed = String(value || "")
     .trim()
     .toLowerCase();
-  return trimmed || "steam";
+  return groupPlatform(trimmed) || "steam";
 }
 
 function buildBlacklistConfigKey(appid, platform) {

@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "sources": [
+    { "name": "ffmpeg", "version": "8.0.1", "directory": "FFmpeg-n8.0.1", "url": "https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/refs/tags/n8.0.1", "sha256": "679aa13a19415d5ddab91e580084e3ab20c963c8240001e5cbb955a97bdd81b1" },
+    { "name": "openh264", "version": "2.6.0", "directory": "openh264-2.6.0", "url": "https://codeload.github.com/cisco/openh264/tar.gz/refs/tags/v2.6.0", "sha256": "558544ad358283a7ab2930d69a9ceddf913f4a51ee9bf1bfb9e377322af81a69" },
+    { "name": "nv-codec-headers", "version": "12.1.14.0", "directory": "nv-codec-headers-n12.1.14.0", "url": "https://codeload.github.com/FFmpeg/nv-codec-headers/tar.gz/refs/tags/n12.1.14.0", "sha256": "2fefaa227d2a3b4170797796425a59d1dd2ed5fd231db9b4244468ba327acd0b" }
+  ]
+}

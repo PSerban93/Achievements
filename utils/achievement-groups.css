@@ -1,0 +1,96 @@
+.achievement-group-heading {
+  list-style: none;
+}
+.achievement-group-heading[hidden] {
+  display: none !important;
+}
+#achievementsRefreshGroupsBtn[hidden] {
+  display: none !important;
+}
+.achievement-group-heading > td {
+  padding: 14px 4px 6px !important;
+  background: transparent !important;
+  border: 0 !important;
+}
+.achievement-group-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.55em;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 0.65em 0.75em;
+  border: 0;
+  box-shadow: none;
+  border-radius: 0;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.achievement-group-toggle:hover {
+  background: rgba(128, 128, 128, 0.15);
+}
+.achievement-group-toggle:focus-visible {
+  outline: none;
+}
+.achievement-group-toggle.overlay-controller-focus {
+  outline: none !important;
+}
+.achievement-group-toggle:focus-visible .achievement-group-title,
+.achievement-group-toggle.overlay-controller-focus .achievement-group-title {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+.achievement-group-title {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+.achievement-group-count {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  opacity: 0.85;
+}
+#achievementsTableBody .achievement-group-toggle {
+  margin: 0;
+}
+#achievementsTableBody .achievement-group-status {
+  display: grid;
+  grid-template-columns: var(--achievement-group-badge-slot-width, 48px) 8ch;
+  align-items: center;
+  gap: 0.55em;
+  flex: 0 0 auto;
+}
+#achievementsTableBody .achievement-group-count {
+  text-align: end;
+}
+#achievementsTableBody .achievement-group-badge-slot {
+  position: relative;
+  height: 0;
+  min-width: 0;
+}
+#achievementsTableBody .achievement-group-completion-badge {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  transform: translate(-50%, -50%);
+  display: block;
+  width: auto;
+  height: var(--achievement-group-badge-height, 50px);
+  aspect-ratio: 11 / 15;
+  min-width: 0;
+  max-width: none;
+  min-height: 0;
+  max-height: none;
+  object-fit: contain;
+  border-radius: 0;
+  pointer-events: none;
+  user-select: none;
+}
+#achievements-list .achievement-group-heading {
+  margin: 8px 0 4px;
+  padding: 0;
+}

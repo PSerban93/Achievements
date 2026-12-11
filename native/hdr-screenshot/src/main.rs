@@ -27,6 +27,8 @@ use windows_capture::settings::{
 type AnyError = Box<dyn Error + Send + Sync>;
 #[path = "../../monitor-selection.rs"]
 mod monitor_selection;
+#[path = "../../hdr-white-level.rs"]
+mod hdr_white_level;
 
 #[derive(Clone, Copy, Debug)]
 struct MonitorPlacement {
@@ -47,6 +49,7 @@ struct CaptureFlags {
     canvas: Arc<Mutex<Canvas>>,
     left: i32,
     top: i32,
+    white_multiplier: f32,
 }
 
 struct SnapshotCapture {
@@ -85,7 +88,7 @@ impl GraphicsCaptureApiHandler for SnapshotCapture {
             return Err("Windows Graphics Capture did not return an FP16 frame".into());
         }
 
-        let peak = estimate_scene_peak(raw);
+        let peak = estimate_scene_peak(raw, self.flags.white_multiplier);
         let mut canvas = self
             .flags
             .canvas
@@ -98,6 +101,7 @@ impl GraphicsCaptureApiHandler for SnapshotCapture {
             self.flags.left,
             self.flags.top,
             peak,
+            self.flags.white_multiplier,
             &mut canvas,
         )?;
 
@@ -161,7 +165,7 @@ fn read_half(raw: &[u8], offset: usize) -> f32 {
     }
 }
 
-fn estimate_scene_peak(raw: &[u8]) -> f32 {
+fn estimate_scene_peak(raw: &[u8], white_multiplier: f32) -> f32 {
     const BINS: usize = 4096;
     const MAX_SIGNAL: f32 = 16.0;
     let mut histogram = [0_u32; BINS];
@@ -170,8 +174,8 @@ fn estimate_scene_peak(raw: &[u8]) -> f32 {
     for pixel in raw.chunks_exact(8).step_by(4) {
         let peak = read_half(pixel, 0)
             .max(read_half(pixel, 2))
-            .max(read_half(pixel, 4))
-            .min(MAX_SIGNAL);
+            .max(read_half(pixel, 4));
+        let peak = (peak / white_multiplier).min(MAX_SIGNAL);
         let bin = ((peak / MAX_SIGNAL) * (BINS - 1) as f32).round() as usize;
         histogram[bin] = histogram[bin].saturating_add(1);
         samples += 1;
@@ -226,6 +230,7 @@ fn copy_tone_mapped_frame(
     frame_left: i32,
     frame_top: i32,
     scene_peak: f32,
+    white_multiplier: f32,
     canvas: &mut Canvas,
 ) -> Result<(), AnyError> {
     let expected = usize::try_from(width)?
@@ -247,11 +252,11 @@ fn copy_tone_mapped_frame(
         for x in 0..copy_width {
             let src = ((y * width + x) * 8) as usize;
             let dst = (((dest_y + y) * canvas.width + dest_x + x) * 4) as usize;
-            canvas.rgba[dst] = linear_to_srgb(tone_map_linear(read_half(raw, src), scene_peak));
+            canvas.rgba[dst] = linear_to_srgb(tone_map_linear(read_half(raw, src) / white_multiplier, scene_peak));
             canvas.rgba[dst + 1] =
-                linear_to_srgb(tone_map_linear(read_half(raw, src + 2), scene_peak));
+                linear_to_srgb(tone_map_linear(read_half(raw, src + 2) / white_multiplier, scene_peak));
             canvas.rgba[dst + 2] =
-                linear_to_srgb(tone_map_linear(read_half(raw, src + 4), scene_peak));
+                linear_to_srgb(tone_map_linear(read_half(raw, src + 4) / white_multiplier, scene_peak));
             canvas.rgba[dst + 3] = 255;
         }
     }
@@ -262,6 +267,10 @@ fn capture_monitor(
     placement: MonitorPlacement,
     canvas: Arc<Mutex<Canvas>>,
 ) -> Result<(), AnyError> {
+    let device_name = placement.monitor.device_name()?;
+    let white = hdr_white_level::WhiteLevel::read(&device_name);
+    println!("{}", serde_json::json!({ "type": "hdr-white-level", "monitor": device_name,
+        "normalization": white.diagnostics() }));
     let settings = Settings::new(
         placement.monitor,
         CursorCaptureSettings::WithoutCursor,
@@ -274,6 +283,7 @@ fn capture_monitor(
             canvas,
             left: placement.rect.left,
             top: placement.rect.top,
+            white_multiplier: white.multiplier,
         },
     );
     SnapshotCapture::start(settings)?;
@@ -394,6 +404,9 @@ fn write_png(output: &PathBuf, canvas: &Canvas) -> Result<(), AnyError> {
     let result = (|| -> Result<(), AnyError> {
         let file = File::create(&temp)?;
         let mut encoder = Encoder::new(BufWriter::new(file), canvas.width, canvas.height);
+        // Complex 4K game frames must finish within the capture deadline.
+        // Fast changes PNG compression effort, not the captured pixel values.
+        encoder.set_compression(png::Compression::Fast);
         encoder.set_color(ColorType::Rgba);
         encoder.set_depth(BitDepth::Eight);
         encoder.set_source_srgb(SrgbRenderingIntent::Perceptual);

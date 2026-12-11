@@ -1,0 +1,7 @@
+{
+  "name": "Achievements by JokerVerse",
+  "author": "JokerVerse",
+  "flags": [],
+  "api_version": 1,
+  "publish": { "tags": ["utility"], "description": "Achievements, progress, pins and background Steam UI notifications from the Achievements desktop application." }
+}

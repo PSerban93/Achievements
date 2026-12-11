@@ -41,6 +41,10 @@ function getSortedLaunchOptions(options = []) {
 function getCandidateLaunchOptions(options = []) {
   const sorted = getSortedLaunchOptions(options);
   if (!sorted.length) return [];
+  if (process.platform === "darwin") {
+    const native = require("./macos-launch-metadata").nativeOptions(sorted);
+    if (native) return native;
+  }
 
   const windowsPreferred = sorted.filter((option) => {
     const os = String(option.operatingSystem || "");
@@ -56,7 +60,8 @@ function getCandidateLaunchOptions(options = []) {
 function collectProcessNames(options = []) {
   return normalizeProcessNameValue(
     getCandidateLaunchOptions(options).map((option) =>
-      path.win32.basename(String(option.executable).replace(/\//g, "\\")),
+      process.platform === "darwin" ? require("./macos-launch-metadata").processName(option.executable) :
+        path.win32.basename(String(option.executable).replace(/\//g, "\\")),
     ),
   );
 }

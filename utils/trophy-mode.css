@@ -1,0 +1,37 @@
+.trophy-mode-rarity {
+  display: inline-grid;
+  grid-template-columns: 28px 7ch;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  vertical-align: middle;
+}
+
+.trophy-mode-percent {
+  display: block;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.trophy-mode-icon,
+.achievements .trophy-mode-icon {
+  display: inline-block;
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  object-fit: contain;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  margin: 0;
+  padding: 0;
+  vertical-align: middle;
+}
+
+/* The supplied PNGs have different transparent margins. View only the trophy
+   artwork, preserving its proportions and the original local image files. */
+.trophy-grade-icon[data-trophy-icon-tier="gold"] { object-view-box: inset(5.7654% 2% 1.3917% 2%); }
+.trophy-grade-icon[data-trophy-icon-tier="silver"] { object-view-box: inset(10.5368% 5.25% 1.5905% 5.25%); }
+.trophy-grade-icon[data-trophy-icon-tier="bronze"] { object-view-box: inset(15.1093% 9.75% 1.3917% 9.75%); }
+.trophy-grade-icon[data-trophy-icon-tier="platinum"] { object-view-box: inset(0% 18.8333% 0.6667% 18.6667%); }

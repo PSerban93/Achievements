@@ -123,7 +123,33 @@ function watchConfig(config, callbacks = {}) {
     });
     watchers.push({ watcher, ready, resolveReady, flush: () => reread(true) });
   }
-  if (config.x360_recomp_adapter === "reblue") {
+  if (["cogbox", "evac"].includes(config.x360_recomp_adapter)) {
+    const collection = require(config.x360_recomp_adapter === "cogbox" ? "./x360-recomp-cogbox" : "./x360-recomp-evac");
+    const root = config.x360_recomp_adapter === "evac" ? collection.profileRoot(config) : config.x360_recomp_install_root;
+    const watcher = chokidar.watch(root, { ignoreInitial: false, followSymlinks: false, depth: 3,
+      ignorePermissionErrors: true, awaitWriteFinish: { stabilityThreshold: 350, pollInterval: 75 },
+      ignored: (file, stat) => {
+        const relative = path.relative(root, file);
+        if (!relative) return false;
+        const parts = relative.split(path.sep);
+        const valid = config.x360_recomp_adapter === "evac" ? collection.token(parts[0]) : /^user(?:-p(?:[2-9]\d*|1\d+))?$/i.test(parts[0]);
+        if (!valid || parts.length > 3) return true;
+        if (parts.length === 1) return stat ? !stat.isDirectory() : false;
+        if (parts.length === 2 && parts[1].toLowerCase() === "achievements") return stat ? !stat.isDirectory() : false;
+        return !collection.profileForFile(config, file);
+      } });
+    const discover = file => {
+      if (closing || closed || !collection.profileForFile(config, file) ||
+          Object.values(config.x360_recomp_progress || {}).some(entry => state.samePath(entry.file, file))) return;
+      callbacks.onDiscovery?.(file);
+    };
+    watcher.on("add", discover).on("change", discover).on("error", error => callbacks.onError?.(error.message));
+    let resolveReady;
+    watchers.push({ watcher, ready: new Promise(resolve => {
+      resolveReady = resolve;
+      watcher.once("ready", () => resolve(true)); watcher.once("error", () => resolve(false)); watcher.once("close", () => resolve(false));
+    }), resolveReady: value => resolveReady(value), flush: () => {} });
+  } else if (config.x360_recomp_adapter === "reblue") {
     const profileRoot = path.join(config.x360_recomp_install_root, "profiles");
     const watcher = chokidar.watch(profileRoot, { ignoreInitial: false, followSymlinks: false, depth: 3,
       ignorePermissionErrors: true, awaitWriteFinish: { stabilityThreshold: 350, pollInterval: 75 } });
@@ -135,24 +161,28 @@ function watchConfig(config, callbacks = {}) {
     watchers.push({ watcher, ready: Promise.resolve(true), resolveReady: () => {}, flush: () => {} });
   } else if (config.x360_recomp_generic === true) {
     // New profiles remain discoverable after the first source has been bound.
-    // Only the common profiles/<name> progress layout is admitted here.
-    const profileRoot = path.join(config.x360_recomp_install_root, "profiles");
-    const safe = name => state.validProfile(name) && !["__proto__", "constructor", "prototype"].includes(name);
-    const watcher = chokidar.watch(profileRoot, { ignoreInitial: false, followSymlinks: false, depth: 3,
-      ignorePermissionErrors: true, awaitWriteFinish: { stabilityThreshold: 350, pollInterval: 75 },
-      ignored: (file, stat) => {
-        const relative = path.relative(profileRoot, file);
-        if (!relative) return false;
-        const parts = relative.split(path.sep);
-        if (!safe(parts[0]) || parts.length > 3) return true;
-        if (parts.length === 1) return stat ? !stat.isDirectory() : false;
-        if (parts.length === 2 && parts[1].toLowerCase() === "achievements") return stat ? !stat.isDirectory() : false;
-        return !(parts.length === 2 && /^achievements\.(?:ini|json)$/i.test(parts[1]) ||
-          parts.length === 3 && parts[1].toLowerCase() === "achievements" && parts[2].toUpperCase() === `${config.appid}.TOML`);
-      } });
-    const discovery = file => { if (!closing && !closed) callbacks.onDiscovery?.(file); };
-    watcher.on("add", discovery).on("change", discovery).on("error", error => callbacks.onError?.(error.message));
-    watchers.push({ watcher, ready: Promise.resolve(true), resolveReady: () => {}, flush: () => {} });
+    // Admit only named profiles, never arbitrary save/data subdirectories.
+    const roots = [path.join(config.x360_recomp_install_root, "profiles")];
+    const userDataRoot = path.join(config.x360_recomp_install_root, "user-data");
+    if (config.x360_recomp_profile_launch || Object.values(config.x360_recomp_profiles || {}).some(root => state.samePath(path.dirname(root), userDataRoot))) roots.push(userDataRoot);
+    for (const profileRoot of roots) {
+      const safe = name => state.validProfile(name) && !["__proto__", "constructor", "prototype"].includes(name);
+      const watcher = chokidar.watch(profileRoot, { ignoreInitial: false, followSymlinks: false, depth: 3,
+        ignorePermissionErrors: true, awaitWriteFinish: { stabilityThreshold: 350, pollInterval: 75 },
+        ignored: (file, stat) => {
+          const relative = path.relative(profileRoot, file);
+          if (!relative) return false;
+          const parts = relative.split(path.sep);
+          if (!safe(parts[0]) || parts.length > 3) return true;
+          if (parts.length === 1) return stat ? !stat.isDirectory() : false;
+          if (parts.length === 2 && parts[1].toLowerCase() === "achievements") return stat ? !stat.isDirectory() : false;
+          return !(parts.length === 2 && /^achievements\.(?:ini|json)$/i.test(parts[1]) ||
+            parts.length === 3 && parts[1].toLowerCase() === "achievements" && parts[2].toUpperCase() === `${config.appid}.TOML`);
+        } });
+      const discovery = file => { if (!closing && !closed) callbacks.onDiscovery?.(file); };
+      watcher.on("add", discovery).on("change", discovery).on("error", error => callbacks.onError?.(error.message));
+      watchers.push({ watcher, ready: Promise.resolve(true), resolveReady: () => {}, flush: () => {} });
+    }
   }
   const readyPromise = Promise.all(watchers.map((item) => item.ready))
     .then((results) => results.every((ready) => ready === true));

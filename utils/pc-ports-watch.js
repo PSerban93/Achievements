@@ -6,6 +6,7 @@ const chokidar = require("chokidar");
 const state = require("./pc-ports");
 
 function watchConfig(config, callbacks = {}) {
+  if (require("./larp-achievements").isConfig(config)) return require("./larp-achievements-watch").watchConfig(config, callbacks);
   const target = state.progressPath(config), directory = path.dirname(target);
   const names = JSON.parse(fs.readFileSync(path.join(config.config_path, "achievements.json"), "utf8")).map((entry) => entry.name);
   let closed = false, closing = false, operation = Promise.resolve(), resetTimer, closePromise;

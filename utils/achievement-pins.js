@@ -1,4 +1,5 @@
 "use strict";
+const { groupPlatform } = require("./config-platform-groups");
 const fs = require("fs");
 const path = require("path");
 const { writeJsonAtomicSync } = require("./atomic-json-store");
@@ -6,7 +7,7 @@ const { writeJsonAtomicSync } = require("./atomic-json-store");
 // UI preferences belong beside the resolved schema, not in achievement sources.
 function createStore({ resolveSchema, write = writeJsonAtomicSync }) {
   const identity = (name, config) => ({ configName: name, platform: String(config.platform || "steam").toLowerCase(), appid: String(config.appid ?? "") });
-  const matches = (a, b) => a.configName === b.configName && a.platform === b.platform && a.appid === b.appid;
+  const matches = (a, b) => a.configName === b.configName && groupPlatform(a.platform) === groupPlatform(b.platform) && a.appid === b.appid;
   const earned = entry => entry?.earned === true || entry?.earned === 1 || entry?.manual === true;
   function location(config) {
     const schema = resolveSchema(config);

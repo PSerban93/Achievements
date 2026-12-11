@@ -4,15 +4,18 @@
   const panel = document.getElementById("dashboardPanel"), body = document.getElementById("dashboardBody"), grid = document.getElementById("dashboardGrid");
   if (!panel || !body || !grid) return;
   const spec = window.DashboardExperienceSettings, root = document.documentElement;
-  let preferences = spec.normalize(), revision = 0, saves = Promise.resolve(), frame = 0, timer = 0, gamepadId = "", backgroundSource = "", imageSequence = 0;
+  let preferences = spec.normalize(), revision = 0, saves = Promise.resolve(), frame = 0, timer = 0, gamepadId = "", backgroundSource = "";
   let detailState = { open: false }, backgroundSequence = 0, backgroundTimer = 0, backdropIndex = 0;
   let followTimer = 0;
-  let hoverCard = null, pointerPosition = null;
+  const previewHoverDelay = 400, previewHoverTolerance = 6;
+  let hoverCard = null, pointerPosition = null, hoverAnchor = null;
   let lastPreviewName = "", appliedPersistent = false, pointerFocusCard = null;
   let appliedPreviewSize = "";
-  const cancelFollow = () => { clearTimeout(followTimer); followTimer = 0; };
+  let presentation = null;
+  const isPreviewEnabled = () => presentation?.isConsole() || preferences.dashboardPreviewEnabled;
+  const cancelFollow = () => { clearTimeout(followTimer); followTimer = 0; hoverAnchor = null; };
   const artworkCache = new Map();
-  const imageVersions = new WeakMap();
+  const memory = window.DashboardImageResidency;
   const settingsControls = new Map(), pending = new Set(), drafts = new Set();
   const text = (key, fallback) => window.i18nUi?.getString(key, fallback) || fallback;
   const element = (tag, className, value) => { const e = document.createElement(tag); if (className) e.className = className; if (value != null) e.textContent = value; return e; };
@@ -24,22 +27,27 @@
     window.closeDashboard?.(); select.value = name; select.dispatchEvent(new Event("change", { bubbles: true }));
   }
   function play(name) {
-    const cardButton = cardFor(name)?.querySelector(".dash-play:not(.is-disabled)");
+    const cardButton = (window.DashboardGameGrid?.ensure(name) || cardFor(name))?.querySelector(".dash-play:not(.is-disabled)");
     // Preserve the existing Dashboard launch pipeline and disabled rules.
     if (cardButton) { details.close(); cardButton.click(); }
   }
   const details = window.DashboardDetailView.create({ panel, getCard: cardFor, text, openConfig, play,
-    isPersistent: () => preferences.dashboardPreviewEnabled && preferences.dashboardPreviewAlwaysVisible,
+    isPersistent: () => presentation?.isConsole() || preferences.dashboardPreviewEnabled && preferences.dashboardPreviewAlwaysVisible,
+    getEmbeddedHost: () => presentation?.isConsole() ? presentation.stage : null,
     getSize: () => preferences.dashboardPreviewSize,
     onSizeSave: size => void save({ dashboardPreviewSize: size }),
     onChange(state) {
       detailState = state;
+      presentation?.select(state.open ? state.name : "", state.open ? state.artwork : null, state.ready);
       if (state.open) {
         lastPreviewName = state.name;
-        clearTimeout(backgroundTimer); backgroundSequence++;
-        if (state.artwork) { artworkCache.set(state.name, state.artwork); void updateBackground(state.artwork.hero); }
-        else void updateBackground(null);
-        if (state.artwork && state.name === mainBackgroundName) void updateMainBackground();
+        if (state.artwork) artworkCache.set(state.name, state.artwork);
+        if (!presentation?.isLibrary()) {
+          clearTimeout(backgroundTimer); backgroundSequence++;
+          void updateBackground(state.artwork?.hero || null);
+        }
+        if (state.artwork && state.name === mainBackgroundName && (state.artwork.hero?.url || "") !== mainBackgroundSource)
+          void updateMainBackground(mainBackgroundName, true);
       } else { cancelFollow(); previewTarget(cardFor(document.activeElement?.closest?.(".dash-card")?.dataset.name || state.name)); }
       refreshHints();
     },
@@ -47,29 +55,37 @@
   const backdrops = [0, 1].map(() => { const el = element("div", "dashboard-context-backdrop"); el.setAttribute("aria-hidden", "true"); panel.prepend(el); return el; });
   const mainScroll = document.getElementById("mainScroll");
   const mainBackdrops = [0, 1].map(() => { const el = element("div", "main-config-backdrop"); el.setAttribute("aria-hidden", "true"); mainScroll?.prepend(el); return el; });
-  let mainBackgroundSequence = 0, mainBackgroundName = "", mainBackgroundSource = "", mainBackdropIndex = 0;
+  let mainBackgroundSequence = 0, mainBackgroundName = "", mainBackgroundSource = "", mainBackdropIndex = 0, mainBackgroundPendingName = "";
   function clearMainBackground() {
-    mainBackgroundSequence++; mainBackgroundSource = "";
+    mainBackgroundSequence++; mainBackgroundSource = ""; mainBackgroundPendingName = "";
     mainBackdrops.forEach(el => { el.classList.remove("is-visible"); el.style.removeProperty("background-image"); });
   }
-  async function updateMainBackground(name = mainBackgroundName) {
+  async function updateMainBackground(name = mainBackgroundName, refresh = false) {
+    const selectionChanged = name !== mainBackgroundName;
+    if (selectionChanged) clearMainBackground();
     mainBackgroundName = name;
-    const ticket = ++mainBackgroundSequence;
+    if (!memory.windowVisible) { clearMainBackground(); return; }
     if (!preferences.dashboardContextBackground || !name) { clearMainBackground(); return; }
-    // A pending selection must not leave the previous game's background visible.
-    mainBackdrops.forEach(el => el.classList.remove("is-visible"));
+    // Localisation can redraw the same selection. Keep its visible image and
+    // reuse an in-flight load; artwork events explicitly request revalidation.
+    if (!refresh && (mainBackgroundSource || mainBackgroundPendingName === name)) return;
+    const ticket = ++mainBackgroundSequence;
+    mainBackgroundPendingName = name;
     try {
-      const artwork = await window.api.getDashboardArtwork(name);
+      const artwork = await window.DashboardLibraryModel.artwork(name);
       if (ticket !== mainBackgroundSequence || !preferences.dashboardContextBackground || document.getElementById("configList")?.value !== name) return;
       const src = artwork?.hero?.url || "";
       if (!src) { clearMainBackground(); return; }
+      if (src === mainBackgroundSource) return;
       const image = new Image(); image.src = src; await image.decode();
       if (ticket !== mainBackgroundSequence || !preferences.dashboardContextBackground || document.getElementById("configList")?.value !== name) return;
       mainBackgroundSource = src; mainBackdropIndex = 1 - mainBackdropIndex;
       mainBackdrops[mainBackdropIndex].style.backgroundImage = `url(${JSON.stringify(src)})`;
       mainBackdrops[mainBackdropIndex].dataset.configName = name;
       mainBackdrops.forEach((el, i) => el.classList.toggle("is-visible", i === mainBackdropIndex));
+      mainBackdrops.forEach(el => memory?.retire(el, () => ticket === mainBackgroundSequence));
     } catch (error) { if (ticket === mainBackgroundSequence) clearMainBackground(); console.warn("dashboard:main-background-failed", error); }
+    finally { if (ticket === mainBackgroundSequence) mainBackgroundPendingName = ""; }
   }
   window.addEventListener("main:config-visual", event => void updateMainBackground(event.detail || ""));
   document.getElementById("configList")?.addEventListener("change", () => {
@@ -78,18 +94,6 @@
     mainBackgroundName = selected; clearMainBackground();
     if (selected) void updateMainBackground(selected);
   });
-  const shelfHost = element("div", "dashboard-home-sections"); shelfHost.hidden = true; body.prepend(shelfHost);
-  // Persist a disclosure change before the next animation frame can rebuild it.
-  // The native toggle event is queued later and may target an already removed section.
-  new MutationObserver(records => {
-    let collapsed = [...preferences.dashboardCollapsedSections], changed = false;
-    for (const section of new Set(records.map(record => record.target))) {
-      const key = section.dataset.section;
-      if (!key || !section.isConnected || !shelfHost.contains(section) || collapsed.includes(key) === !section.open) continue;
-      collapsed = section.open ? collapsed.filter(value => value !== key) : [...collapsed, key]; changed = true;
-    }
-    if (changed) void save({ dashboardCollapsedSections: collapsed });
-  }).observe(shelfHost, { subtree: true, attributes: true, attributeFilter: ["open"] });
   const hints = element("footer", "dashboard-controller-hints"); hints.hidden = true; panel.append(hints);
   function updateHintInset() {
     const value = `${preferences.dashboardControllerHints ? hints.offsetHeight + 10 : 10}px`;
@@ -100,7 +104,9 @@
   new ResizeObserver(updateHintInset).observe(hints);
   const settings = element("details", "settings-section settings-disclosure dashboard-appearance-settings");
   settings.id = "dashboardAppearanceSection";
-  const summary = element("summary", "", "Dashboard appearance"); summary.dataset.i18n = "dashboard.ui.appearance"; settings.append(summary);
+  const summary = element("summary", "", "Dashboard Customisation"); summary.dataset.i18n = "dashboard.ui.appearance"; settings.append(summary);
+  presentation = window.DashboardPresentation.create({ panel, body, settings, text, save,
+    onLayout: () => { details.updateLayout(); }, onLibraryGame: name => void preview(name, false, false, { keepFocus: true }) });
   const separator = element("hr"); separator.style.margin = "18px 0 14px";
   document.getElementById("settings-renderingSection")?.after(separator, settings);
   const density = element("div", "dashboard-appearance-density");
@@ -110,6 +116,18 @@
   sectionLimits.append(sectionLimitsTitle, sectionLimitsControls); document.getElementById("settings-renderingSection")?.append(sectionLimits);
   const layout = window.DashboardGridLayout.create(panel);
   let densityToggle;
+  const gameLimitRow = element("div", "settings-control dashboard-game-limit-row"), gameLimitLabel = element("label"), gameLimitMode = element("select"), gameLimitInput = element("input");
+  gameLimitMode.id = "settings-dashboardGameLimitMode"; gameLimitLabel.htmlFor = gameLimitMode.id; gameLimitLabel.id = "settings-dashboardGameLimitLabel";
+  gameLimitLabel.dataset.i18n = "dashboard.ui.gameLimit"; gameLimitLabel.textContent = text("dashboard.ui.gameLimit", "Games displayed");
+  for (const [value, key, fallback] of [["all", "achievements.statusFilterAll", "All"], ["limited", "presetSelector.tabCustom", "Custom"]]) {
+    const option = element("option", "", text(key, fallback)); option.value = value; option.dataset.i18n = key; gameLimitMode.append(option);
+  }
+  gameLimitInput.id = "settings-dashboardGameLimit"; gameLimitInput.type = "number"; gameLimitInput.min = "1"; gameLimitInput.max = String(Number.MAX_SAFE_INTEGER); gameLimitInput.step = "1"; gameLimitInput.value = "24";
+  gameLimitInput.setAttribute("aria-labelledby", gameLimitLabel.id); gameLimitRow.append(gameLimitLabel, gameLimitMode, gameLimitInput);
+  settings.querySelector(".dashboard-presentation-options").insertBefore(gameLimitRow, document.getElementById("settings-dashboardPresentationReset"));
+  gameLimitMode.addEventListener("change", () => { drafts.delete("dashboardGameLimit"); void save({ dashboardGameLimit: gameLimitMode.value === "all" ? 0 : spec.normalizeGameLimit(Number(gameLimitInput.value)) || 1 }); });
+  gameLimitInput.addEventListener("input", () => drafts.add("dashboardGameLimit"));
+  gameLimitInput.addEventListener("change", () => { drafts.delete("dashboardGameLimit"); void save({ dashboardGameLimit: spec.normalizeGameLimit(Number(gameLimitInput.value)) || 1 }); });
   for (const [key, label, fallback] of spec.flags) {
     const row = element("div", "checkbox-control"), input = element("input"), caption = element("label", "", fallback);
     if (["dashboardPreviewAlwaysVisible", "dashboardPreviewOnSelect", "dashboardPreviewOnHover"].includes(key)) row.classList.add("dashboard-preview-selection-setting");
@@ -117,14 +135,26 @@
     row.append(input, caption); if (key === "dashboardCustomDensity") densityToggle = row; else settings.append(row); settingsControls.set(key, input);
     input.addEventListener("change", () => void save({ [key]: input.checked }));
   }
+  const sectionRanges = new Map();
   for (const [key, label, fallback, value, min, max, step, unit] of [...spec.numbers, ...spec.sectionNumbers]) {
-    const row = element("div", "dashboard-appearance-number"), caption = element("label");
+    const sectionLimit = spec.sectionNumbers.some(field => field[0] === key);
+    const row = element("div", sectionLimit ? "dashboard-setting-slider" : "dashboard-appearance-number"), caption = element("label");
     const name = element("span", "", fallback); name.dataset.i18n = `dashboard.ui.${label}`;
     const input = element("input"); input.type = "number"; input.id = `settings-${key}`; input.value = value;
-    input.min = min; input.max = max; input.step = step; caption.htmlFor = input.id;
+    input.min = min; input.max = max; input.step = step; caption.htmlFor = input.id; caption.id = input.id + "Label";
     caption.append(name, document.createTextNode(unit ? ` (${unit})` : "")); row.append(caption, input);
-    (spec.sectionNumbers.some(field=>field[0]===key) ? sectionLimitsControls : density).append(row); settingsControls.set(key, input);
-    input.addEventListener("input", () => drafts.add(key));
+    if (sectionLimit) {
+      const range = element("input"); range.type = "range"; range.id = input.id + "Range"; range.min = min; range.max = Math.max(50, value); range.step = step; range.value = value;
+      range.setAttribute("aria-labelledby", caption.id); input.setAttribute("aria-labelledby", caption.id); row.insertBefore(range, input); sectionRanges.set(key, range);
+      range.addEventListener("input", () => { input.value = range.value; input.dispatchEvent(new Event("input", { bubbles: true })); });
+      range.addEventListener("change", () => input.dispatchEvent(new Event("change", { bubbles: true })));
+    }
+    (sectionLimit ? sectionLimitsControls : density).append(row); settingsControls.set(key, input);
+    input.addEventListener("input", () => {
+      drafts.add(key);
+      const range = sectionRanges.get(key);
+      if (range) { const value = spec.normalize({ [key]: Number(input.value) })[key]; range.max = Math.max(50, value, Number(range.max)); range.value = value; }
+    });
     input.addEventListener("change", () => {
       drafts.delete(key); const patch = { [key]: Number(input.value) };
       if (key === "dashboardCardSpacing") patch.dashboardRowSpacing = preferences.dashboardRowSpacing;
@@ -168,19 +198,34 @@
     });
     return saves;
   }
+  let trophyThresholdSignature = "";
   function hydrate(prefs = {}) {
+    const signature = JSON.stringify(window.TrophyMode.normalizeTrophyModeThresholds(prefs));
+    const trophyThresholdsChanged = signature !== trophyThresholdSignature; trophyThresholdSignature = signature;
     const next = spec.normalize(prefs);
     for (const key of pending) next[key] = preferences[key];
     preferences = next; apply();
+    if (trophyThresholdsChanged) details.refreshAppearance();
   }
   function apply() {
+    presentation.apply(preferences);
+    gameLimitRow.hidden = preferences.dashboardPresentationLayout === "classic";
+    gameLimitMode.value = preferences.dashboardGameLimit > 0 ? "limited" : "all";
+    gameLimitInput.hidden = preferences.dashboardGameLimit === 0;
+    if (!drafts.has("dashboardGameLimit") && preferences.dashboardGameLimit > 0) gameLimitInput.value = String(preferences.dashboardGameLimit);
     for (const [key, input] of settingsControls) {
       if (input.type === "checkbox") input.checked = preferences[key];
-      else if (!drafts.has(key)) input.value = String(preferences[key]);
+      else if (!drafts.has(key)) {
+        input.value = String(preferences[key]);
+        const range = sectionRanges.get(key);
+        if (range) { range.max = Math.max(50, preferences[key]); range.value = preferences[key]; }
+      }
     }
     for (const key of ["dashboardPreviewAlwaysVisible", "dashboardPreviewOnSelect", "dashboardPreviewOnHover"])
-      settingsControls.get(key).parentElement.hidden = !preferences.dashboardPreviewEnabled;
-    const persistent = preferences.dashboardPreviewEnabled && preferences.dashboardPreviewAlwaysVisible;
+      settingsControls.get(key).parentElement.hidden = !isPreviewEnabled() || key === "dashboardPreviewAlwaysVisible" && presentation.isConsole();
+    for (const key of ["dashboardPreviewEnabled", "dashboardContextBackground"])
+      settingsControls.get(key).parentElement.hidden = presentation.isConsole();
+    const persistent = presentation.isConsole() || preferences.dashboardPreviewEnabled && preferences.dashboardPreviewAlwaysVisible;
     const sizeSignature = JSON.stringify(preferences.dashboardPreviewSize);
     if (persistent !== appliedPersistent || sizeSignature !== appliedPreviewSize) {
       appliedPersistent = persistent; appliedPreviewSize = sizeSignature; details.refreshAppearance();
@@ -188,6 +233,7 @@
     if (!preferences.dashboardPreviewOnHover) { cancelFollow(); hoverCard = null; }
     density.hidden = !preferences.dashboardCustomDensity;
     densityExtras.hidden = !preferences.dashboardCustomDensity;
+    densityToggle.hidden = false;
     root.setAttribute("data-dashboard-density", String(preferences.dashboardCustomDensity));
     root.removeAttribute("data-dashboard-metadata");
     root.setAttribute("data-dashboard-context-background", String(preferences.dashboardContextBackground));
@@ -199,14 +245,13 @@
       "--dashboard-card-title-lines": String(preferences.dashboardCardTitleLines),
     })) if (root.style.getPropertyValue(property) !== value) root.style.setProperty(property, value);
     layout.apply(preferences);
-    shelfHost.hidden = !sectionsEnabled() || body.classList.contains("dashboard-collection-detail");
     hints.hidden = !preferences.dashboardControllerHints;
     updateHintInset();
-    if (!preferences.dashboardPreviewEnabled && panel.classList.contains("has-game-preview")) details.close();
+    if (!preferences.dashboardPreviewEnabled && !presentation.isConsole() && panel.classList.contains("has-game-preview")) details.close();
     if (!preferences.dashboardPreviewEnabled) grid.querySelectorAll(".dash-preview").forEach(control => { control.hidden = true; });
     if (!preferences.dashboardContextBackground) { backgroundSequence++; backdrops.forEach(el => { el.classList.remove("is-visible"); el.style.removeProperty("background-image"); }); backgroundSource = ""; clearMainBackground(); }
     else if (!mainBackgroundSource) void updateMainBackground(document.getElementById("configList")?.value || "");
-    schedule(); refreshHints();
+    schedule(); refreshHints(); window.DashboardViews?.refresh();
   }
   let hintSignature = "";
   function refreshHints() {
@@ -218,18 +263,21 @@
     const rows = [
       [controller ? pad("D-pad / LS", "D-pad / LS", "stick", "stick") : keys("↑", "↓", "←", "→"), text("shortcutsCommonMove", "Move")],
       [controller ? pad("A", "✕", "xb-a", "ps-cross") : keys("Enter"), text(detailState.open ? "dashboard.ui.activate" : preferences.dashboardPreviewEnabled && preferences.dashboardPreviewOnSelect ? "dashboard.ui.preview" : "dashboard.ui.open", detailState.open ? "Select" : preferences.dashboardPreviewEnabled && preferences.dashboardPreviewOnSelect ? "Game preview" : "Open")],
-      ...(preferences.dashboardPreviewEnabled ? [[controller ? pad("R3", "R3", "stick", "stick") : keys("V", "Space"), text("dashboard.ui.preview", "Game preview"), "/"]] : []),
+      ...(isPreviewEnabled() ? [[controller ? pad("R3", "R3", "stick", "stick") : keys("V", "Space"), text("dashboard.ui.preview", "Game preview"), "/"]] : []),
       ...(controller && !panel.classList.contains("has-game-page") && !panel.classList.contains("dashboard-narrow-details") && window.AchievementsDashboard3D?.isEnabled() ? [[
         [...pad("RT", "R2"), ...pad("LS / D-pad", "LS / D-pad", "stick", "stick")], text("dashboard.ui.rotateCard", "Rotate card"),
       ]] : []),
       [controller ? pad(text("shortcutsButtonMenu", "Menu"), text("shortcutsButtonOptions", "Options"), "xb-menu", "ps-options") : keys("P"), text("dashboard.play", "Play")],
-      ...(!detailState.open ? [
+      ...(!detailState.open || presentation.isConsole() ? [
         [controller ? pad("Y", "△", "xb-y", "ps-triangle") : keys("Shift", "F10"), text("dashboard.ui.actions", "Actions")],
-        [controller ? pad("X", "☐", "xb-x", "ps-square") : keys("Ctrl", "F"), text("shortcutsDashboardSearch", "Search")],
       ] : []),
+      [controller ? pad("X", "☐", "xb-x", "ps-square") : keys("Ctrl", "F"), text("presetSelector.find", "Find")],
+      ...(window.OnScreenKeyboard?.isEnabled?.() ? [[
+        controller ? pad("A", "✕", "xb-a", "ps-cross") : keys("Ctrl", "Shift", "K"),
+        (controller ? text("shortcutsDashboardSearchIn", "In search:") + " " : "") + text("osk.title", "On-screen keyboard"),
+      ]] : []),
       [controller ? pad("RS", "RS", "stick", "stick") : keys("PageUp", "PageDown"), text("shortcutsGlobalPageScroll", "Page scroll"), "/"],
-      ...(!controller ? [[keys("Tab"), text("dashboard.ui.controls", "Controls")]] : []),
-      [controller ? pad("B", "◯", "xb-b", "ps-circle") : keys("Esc"), text("backButton", "Back")],
+      ...(controller ? [[pad("B", "◯", "xb-b", "ps-circle"), text("backButton", "Back")]] : []),
     ];
     const signature = JSON.stringify(rows);
     if (hintSignature === signature) return;
@@ -237,15 +285,19 @@
     hints.replaceChildren(...rows.map(([tokens, label, separator = "+"]) => {
       const group = element("span", "dashboard-control-hint"), badges = element("span", controller ? "ctl " + (ps ? "ctl-ps" : "ctl-xb") : "ctl-line sub");
       tokens.forEach(([value, cls], index) => {
-        if (index && tokens.length === 2) badges.append(document.createTextNode(separator));
-        badges.append(element(cls === "kbd" ? "kbd" : "span", cls === "kbd" ? "" : cls, value));
+        if (index && (tokens.length === 2 || tokens.every(([, cls]) => cls === "kbd"))) badges.append(document.createTextNode(separator));
+        const badge = element(cls === "kbd" ? "kbd" : "span", cls === "kbd" ? "" : cls, value);
+        window.ControllerButtonIcons?.applyBadge(badge, { playstation: ps });
+        badges.append(badge);
       });
       group.append(badges, element("span", "", label)); return group;
     }));
     updateHintInset();
   }
-  document.addEventListener("dashboard-3d:changed", refreshHints);
+  document.addEventListener("dashboard-3d:changed", () => { refreshHints(); if (presentation.isConsole()) details.updateLayout(); });
+  document.addEventListener("osk:enabled-changed", refreshHints);
   async function updateBackground(hero) {
+    if (!memory.windowVisible || !window.__dashboardOpen) return;
     const ticket = ++backgroundSequence, src = hero?.url || "";
     if (!preferences.dashboardContextBackground || src === backgroundSource) return;
     if (!src) { backdrops.forEach(el => el.classList.remove("is-visible")); backgroundSource = ""; return; }
@@ -255,43 +307,82 @@
     backgroundSource = src; backdropIndex = 1 - backdropIndex;
     backdrops[backdropIndex].style.backgroundImage = `url(${JSON.stringify(src)})`;
     backdrops.forEach((el, index) => el.classList.toggle("is-visible", index === backdropIndex));
+    backdrops.forEach(el => memory?.retire(el, () => ticket === backgroundSequence));
   }
-  function canFollow() {
-    return window.__dashboardOpen && !panel.closest("[inert]") &&
+  function releaseDashboardBackgrounds() {
+    backgroundSequence++; backgroundSource = "";
+    backdrops.forEach(el => { el.classList.remove("is-visible"); el.style.removeProperty("background-image"); });
+    presentation?.suspendArtwork();
+  }
+  window.addEventListener("dashboard:window-visibility", event => {
+    if (!event.detail) { clearMainBackground(); releaseDashboardBackgrounds(); return; }
+    void updateMainBackground(mainBackgroundName, true);
+    if (window.__dashboardOpen) { presentation?.resumeArtwork(); schedule(); }
+  });
+  window.addEventListener("dashboard:visibility", event => {
+    if (!event.detail) releaseDashboardBackgrounds();
+    else { presentation?.resumeArtwork(); if (lastPreviewName) void updateBackground(artworkCache.get(lastPreviewName)?.hero); }
+  });
+  function canFollow(allowLibrary = false) {
+    if (!memory.windowVisible) return false;
+    return window.__dashboardOpen && (allowLibrary || !presentation?.isLibrary()) && !panel.classList.contains("dashboard-collections-only-home") && !panel.closest("[inert]") &&
       !document.documentElement.classList.contains("settings-open") && !window.__dashboardContextMenuOpen &&
       !window.__dashboardContextMenuIgnoreClick && !window.GameArtworkControls?.isOpen() && !window.AchievementMediaViewer?.isOpen() &&
       !panel.querySelector("#dashboardViewMode[open],#dashboardSortMenu[open],select[data-sel-open='1']");
   }
   function previewTarget(card, hover = false) {
-    if (!card || !canFollow()) return;
+    if (!card || !canFollow(true)) return;
     cancelFollow();
-    if (details.isOpen()) {
+    const library = presentation.isLibrary();
+    if (!library && details.isOpen()) {
       if (hover && !preferences.dashboardPreviewOnHover) return;
       if (card.dataset.name === details.current()) return;
       const follow = () => {
+        followTimer = 0; hoverAnchor = null;
+        if (hover && (hoverCard !== card || !preferences.dashboardPreviewOnHover)) return;
         if (card.isConnected && canFollow() && details.isOpen() && card.dataset.name !== details.current()) void details.follow(card.dataset.name, card);
       };
-      if (hover) followTimer = setTimeout(follow, 140); else follow();
+      if (hover) {
+        hoverAnchor = pointerPosition && { ...pointerPosition };
+        followTimer = setTimeout(follow, previewHoverDelay);
+      } else follow();
       return;
     }
-    if (!preferences.dashboardContextBackground) return;
+    if (!library && !preferences.dashboardContextBackground) return;
     const name = card.dataset.name, ticket = ++backgroundSequence;
     clearTimeout(backgroundTimer);
-    backgroundTimer = setTimeout(async () => {
+    const show = artwork => {
+      if (ticket !== backgroundSequence || !canFollow(true) || presentation.isLibrary() !== library) return;
+      if (library) presentation.background(artwork);
+      else if (!detailState.open) void updateBackground(artwork?.hero);
+    };
+    if (artworkCache.has(name)) { show(artworkCache.get(name)); return; }
+    const load = async () => {
       try {
         let artwork = artworkCache.get(name);
-        if (!artwork) { artwork = await window.api.getDashboardArtwork(name); if (artworkCache.size >= 32) artworkCache.delete(artworkCache.keys().next().value); artworkCache.set(name, artwork || {}); }
-        if (ticket === backgroundSequence && !detailState.open) void updateBackground(artwork?.hero);
+        if (!artwork) { artwork = await window.DashboardLibraryModel.artwork(name); if (artworkCache.size >= 32) artworkCache.delete(artworkCache.keys().next().value); artworkCache.set(name, artwork || {}); }
+        show(artwork);
       } catch (error) { console.warn("dashboard:background-failed", error); }
-    }, 140);
+    };
+    // Keep deliberate hover stability; keyboard/controller selection is immediate.
+    if (hover) backgroundTimer = setTimeout(load, 140);
+    else void load();
   }
   async function preview(name, page = false, captures = false, options = {}) {
     cancelFollow();
+    if (presentation?.isLibrary()) presentation.closeLibrary(name);
     await details.open(name, page, captures, false, options);
   }
   function ensurePersistentPreview() {
-    if (!preferences.dashboardPreviewEnabled || !preferences.dashboardPreviewAlwaysVisible || details.isOpen() || !canFollow()) return;
-    const available = [...grid.querySelectorAll(".dash-card")].filter(card => !card.hidden && card.style.display !== "none");
+    if (presentation.isLibrary()) return;
+    const consoleLayout = presentation.isConsole();
+    if ((!consoleLayout && (!preferences.dashboardPreviewEnabled || !preferences.dashboardPreviewAlwaysVisible)) || !canFollow()) return;
+    const available = [...(consoleLayout ? body : grid).querySelectorAll(".dash-card")].filter(card => !card.hidden && card.style.display !== "none" && (!consoleLayout || card.getClientRects().length));
+    if (details.isOpen() && !panel.classList.contains("has-game-page")) {
+      if (available.some(card => card.dataset.name === details.current()) || window.DashboardGameGrid?.items.some(row => row.dataset.name === details.current())) return;
+      if (!available.length) { details.close({ force: true }); return; }
+    }
+    if (details.isOpen() && panel.classList.contains("has-game-page")) return;
     const focused = document.activeElement?.closest(".dash-card");
     const candidates = [focused, cardFor(lastPreviewName), cardFor(document.getElementById("configList")?.value),
       ...body.querySelectorAll(".dash-card.active"), ...available];
@@ -299,9 +390,14 @@
     if (card) void preview(card.dataset.name, false, false, { keepFocus: true });
   }
   function previewFromShortcut() {
-    if (!preferences.dashboardPreviewEnabled || !window.__dashboardOpen || panel.closest("[inert]") || document.documentElement.classList.contains("settings-open") || window.__dashboardContextMenuOpen || panel.querySelector("#dashboardViewMode[open],#dashboardSortMenu[open],select[data-sel-open='1']")) return;
+    if (!isPreviewEnabled() || !window.__dashboardOpen || panel.classList.contains("dashboard-collections-only-home") || panel.closest("[inert]") || document.documentElement.classList.contains("settings-open") || window.__dashboardContextMenuOpen || panel.querySelector("#dashboardViewMode[open],#dashboardSortMenu[open],select[data-sel-open='1']")) return;
     const card = window.DashboardNavigation?.focusedCard();
-    if (preferences.dashboardPreviewAlwaysVisible) {
+    if (presentation.isLibrary()) {
+      presentation.closeLibrary(card?.dataset.name || "");
+      if (card?.matches(".dash-card")) void preview(card.dataset.name, false, false, { keepFocus: true });
+      details.focus(); return;
+    }
+    if (presentation.isConsole() || preferences.dashboardPreviewAlwaysVisible) {
       cancelFollow();
       const focused = document.activeElement?.closest(".dash-card");
       const target = details.isOpen() ? focused : card;
@@ -313,137 +409,44 @@
     if (detailState.open && (!card || card.dataset.name === details.current())) { details.close(); return; }
     if (card?.matches(".dash-card")) void preview(card.dataset.name);
   }
-  const viewSelection = () => window.DashboardViews?.get() || [];
-  const sectionsEnabled = () => viewSelection().some(key => ["lastPlayed", "almostComplete", "recentUnlocks"].includes(key));
-  window.addEventListener("dashboard:view-changed", () => { delete shelfHost.dataset.signature; shelfHost.hidden = !sectionsEnabled() || body.classList.contains("dashboard-collection-detail"); schedule(); });
+  window.addEventListener("dashboard:view-changed", () => {
+    if (panel.classList.contains("dashboard-collections-only-home")) {
+      cancelFollow(); presentation.closeLibrary(); details.close({ force: true });
+    }
+    schedule();
+  });
   function schedule() {
-    if (!window.__dashboardOpen || !(preferences.dashboardPreviewEnabled || sectionsEnabled())) return;
+    if (!window.__dashboardOpen) return;
     if (!frame) frame = requestAnimationFrame(() => { frame = 0; decorate(); });
   }
-  let shelvesRevision = 0;
   function decorate() {
+    presentation.refresh();
+    window.DashboardViews?.syncEmpty();
     const cards = [...grid.querySelectorAll(".dash-card")];
     for (const card of cards) {
       let control = card.querySelector(".dash-preview");
-      if (preferences.dashboardPreviewEnabled && !control) {
+      if (isPreviewEnabled() && !control) {
         control = button("ⓘ", () => {}, "dash-preview");
         card.append(control);
       }
       if (control) {
-        control.hidden = !preferences.dashboardPreviewEnabled;
-        control.title = control.ariaLabel = text("dashboard.ui.preview", "Game preview");
+        const hidden = !isPreviewEnabled(), label = text("dashboard.ui.preview", "Game preview");
+        if (control.hidden !== hidden) control.hidden = hidden;
+        if (control.title !== label) control.title = label;
+        if (control.ariaLabel !== label) control.ariaLabel = label;
       }
     }
-    syncShelfControls();
+    if (presentation.isConsole()) details.syncCardControls();
     ensurePersistentPreview();
-    if (sectionsEnabled() && window.__dashboardOpen) void renderShelves(cards).catch(error => {
-      delete shelfHost.dataset.signature; console.warn("dashboard:sections-failed", error);
-    });
   }
-  async function renderShelves(cards) {
-    if (panel.classList.contains("has-game-page")) return;
-    const signature = JSON.stringify([panel.dataset.cardLayout, viewSelection(), preferences.dashboardCollapsedSections, spec.sectionNumbers.map(([key])=>preferences[key]), cards.map(card => {
-      const image = card.querySelector("img");
-      if (image && !imageVersions.has(image)) imageVersions.set(image, ++imageSequence);
-      return [card.dataset.name, card.dataset.pct, card.style.display, imageVersions.get(image) || 0, card.querySelectorAll("button").length];
-    })]);
-    if (shelfHost.dataset.signature === signature) return;
-    shelfHost.dataset.signature = signature;
-    const ticket = ++shelvesRevision;
-    const lastPlayed = await window.api.getLastPlayedSnapshot();
-    if (ticket !== shelvesRevision || !sectionsEnabled()) return;
-    // The underlying grid may be hidden by the view selection; its card filters still apply.
-    const eligible = cards.filter(card => card.style.display !== "none" && !card.hidden);
-    const recent = [...eligible].filter(card => Number(lastPlayed[card.dataset.name]) > 0)
-      .sort((a, b) => Number(lastPlayed[b.dataset.name]) - Number(lastPlayed[a.dataset.name])).slice(0, preferences.dashboardRecentPlayedLimit);
-    const almost = [...eligible].filter(card => Number(card.dataset.pct) >= 70 && Number(card.dataset.pct) < 100)
-      .sort((a, b) => Number(b.dataset.pct) - Number(a.dataset.pct)).slice(0, preferences.dashboardAlmostCompletedLimit);
-    const unlocked = [...eligible].filter(card => Number(card.dataset.unlocked) > 0 && Number(card.dataset.updated) > 0)
-      .sort((a, b) => Number(b.dataset.updated) - Number(a.dataset.updated)).slice(0, preferences.dashboardRecentUnlocksLimit);
-    const fragment = document.createDocumentFragment();
-    for (const [key, fallback, rows, enabled] of [["lastPlayed", "Recently played", recent, viewSelection().includes("lastPlayed")], ["almostComplete", "Almost completed", almost, viewSelection().includes("almostComplete")], ["recentUnlocks", "Recent unlocks", unlocked, viewSelection().includes("recentUnlocks")]]) {
-      if (!rows.length || !enabled) continue;
-      const section = element("details", "dashboard-home-section"), h = element("summary", "", text(`dashboard.ui.${key}`, fallback)), row = element("div", "dashboard-grid dashboard-shelf-row");
-      section.dataset.section = key;
-      section.open = !preferences.dashboardCollapsedSections.includes(key);
-      for (const card of rows) {
-        const b = card.cloneNode(true); b.classList.remove("dash-card-3d-hover", "active"); b.classList.add("dashboard-shelf-card"); b.removeAttribute("style"); b.removeAttribute("id");
-        b.querySelectorAll("[id]").forEach(el => el.removeAttribute("id"));
-        const img = b.querySelector(".dash-thumb"); if (img) { img.loading = "lazy"; img.src = panel.dataset.cardLayout === "landscape" ? img.dataset.landscapeSrc || img.src : img.dataset.portraitSrc || img.src; }
-        row.append(b);
-      }
-      section.append(h, row); fragment.append(section);
-    }
-    const focused = shelfHost.contains(document.activeElement) ? document.activeElement : null;
-    const previous = focused && { section: focused.closest(".dashboard-home-section")?.dataset.section,
-      name: focused.closest(".dash-card")?.dataset.name,
-      control: [".dash-play", ".dash-block", ".dash-preview"].find(selector => focused.matches(selector)) };
-    shelfHost.replaceChildren(fragment);
-    layout.refresh();
-    syncShelfControls();
-    if (previous) {
-      const section = [...shelfHost.children].find(el => el.dataset.section === previous.section);
-      const card = [...(section?.querySelectorAll(".dash-card") || [])].find(el => el.dataset.name === previous.name);
-      const target = (previous.control ? card?.querySelector(previous.control) : card) || section?.querySelector("summary") || panel.querySelector("#dashboardViewMode summary");
-      window.DashboardNavigation?.focus(target, { scroll: false });
-    }
-  }
-  function syncShelfControls() {
-    const sources = new Map([...grid.querySelectorAll(".dash-card")].map(card => [card.dataset.name, card]));
-    for (const copy of shelfHost.querySelectorAll(".dashboard-shelf-card")) {
-      const source = sources.get(copy.dataset.name); if (!source) continue;
-      // Multi-selection belongs to the config; navigation focus belongs to one DOM card.
-      copy.classList.toggle("selected", source.classList.contains("selected"));
-      copy.setAttribute("aria-selected", source.getAttribute("aria-selected") || "false");
-      copy.dataset.blacklisted = source.dataset.blacklisted || "0";
-      const label = copy.querySelector(".dash-name"), originalLabel = source.querySelector(".dash-name");
-      if (label && originalLabel && label.innerHTML !== originalLabel.innerHTML) label.innerHTML = originalLabel.innerHTML;
-      for (const selector of [".dash-play", ".dash-block", ".dash-preview"]) {
-        const control = copy.querySelector(selector), original = source.querySelector(selector); if (!control || !original) continue;
-        control.className = original.className; control.classList.remove("force-show"); control.disabled = original.disabled; control.hidden = original.hidden;
-        for (const attribute of ["title", "aria-label", "aria-disabled", "tabindex"]) {
-          if (original.hasAttribute(attribute)) control.setAttribute(attribute, original.getAttribute(attribute)); else control.removeAttribute(attribute);
-        }
-      }
-    }
-  }
-  // Cloned markup shares the existing card actions; it never creates another launch/config pipeline.
-  shelfHost.addEventListener("click", event => {
-    const copy = event.target.closest(".dashboard-shelf-card"), source = cardFor(copy?.dataset.name);
-    if (!copy || !source) return;
-    event.preventDefault(); event.stopImmediatePropagation();
-    if (window.__dashboardContextMenuOpen || window.__dashboardContextMenuIgnoreClick) return;
-    const control = event.target.closest("button");
-    const selector = control?.matches(".dash-play") ? ".dash-play" : control?.matches(".dash-block") ? ".dash-block" : null;
-    if (selector) source.querySelector(selector)?.click();
-    else source.dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey }));
-  });
-  shelfHost.addEventListener("contextmenu", event => {
-    const copy = event.target.closest(".dashboard-shelf-card"), source = cardFor(copy?.dataset.name);
-    if (!source) return;
-    event.preventDefault(); event.stopPropagation();
-    source.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: event.clientX, clientY: event.clientY }));
-  });
-  shelfHost.addEventListener("pointerover", event => {
-    const copy = event.target.closest(".dashboard-shelf-card");
-    if (!copy || copy.contains(event.relatedTarget)) return;
-    const source = cardFor(copy.dataset.name);
-    if (source?.querySelector(".dash-play.is-disabled")) void source.__refreshPlayButton?.();
-  });
   body.addEventListener("pointerdown", event => {
     const card = event.target.closest(".dash-card"); pointerFocusCard = card;
     setTimeout(() => { if (pointerFocusCard === card) pointerFocusCard = null; }, 0);
   }, true);
   body.addEventListener("focusin", event => {
+    if (window.__dashboardRestoringFocus) return;
     const card = event.target.closest(".dash-card");
     if (card) window.setActiveCard?.(card.dataset.name, card);
-  });
-  shelfHost.addEventListener("keydown", event => {
-    const copy = event.target.closest(".dashboard-shelf-card");
-    // Space belongs to the shared Preview shortcut while previews are enabled.
-    if (copy && event.target === copy && (event.key === "Enter" || (event.key === " " && !preferences.dashboardPreviewEnabled))) {
-      event.preventDefault(); event.stopImmediatePropagation(); copy.click();
-    }
   });
   body.addEventListener("click", event => {
     cancelFollow();
@@ -455,7 +458,7 @@
     }
     const card = event.target.closest(".dash-card");
     if (!card || event.target.closest("button,input,select,a") || event.ctrlKey || event.metaKey || event.shiftKey ||
-      !preferences.dashboardPreviewEnabled || !(preferences.dashboardPreviewOnSelect || preferences.dashboardPreviewAlwaysVisible) || !canFollow()) return;
+      !isPreviewEnabled() || !(preferences.dashboardPreviewOnSelect || preferences.dashboardPreviewAlwaysVisible) || !canFollow()) return;
     const current = details.isOpen() && details.current() === card.dataset.name;
     if (current && details.isReady()) return;
     event.preventDefault(); event.stopImmediatePropagation();
@@ -469,29 +472,38 @@
     const card = event.target.closest(".dash-card");
     // Opening/resizing Preview can put a different card under a stationary
     // pointer. Follow only real pointer movement, not that layout change.
-    if (!details.isOpen() && card && body.contains(card) && !card.contains(event.relatedTarget)) previewTarget(card, true);
+    if ((!details.isOpen() || presentation.isLibrary()) && card && body.contains(card) && !card.contains(event.relatedTarget)) previewTarget(card, true);
   }, { passive: true });
   body.addEventListener("pointermove", event => {
-    const moved = !pointerPosition || event.clientX !== pointerPosition.x || event.clientY !== pointerPosition.y;
+    const moved = !pointerPosition || event.clientX !== pointerPosition.x || event.clientY !== pointerPosition.y || event.movementX || event.movementY;
     pointerPosition = { x: event.clientX, y: event.clientY };
     const card = event.target.closest(".dash-card");
     if (moved && card !== hoverCard) {
       hoverCard = card;
-      if (card && details.isOpen()) previewTarget(card, true);
+      if (card && (details.isOpen() || presentation.isLibrary())) previewTarget(card, true);
+    } else if (moved && card && followTimer && hoverAnchor &&
+      Math.hypot(event.clientX - hoverAnchor.x, event.clientY - hoverAnchor.y) > previewHoverTolerance) {
+      // Crossing a card on the way to Preview is not a deliberate hover.
+      // Measure from the timer's anchor so slow movement also postpones it.
+      previewTarget(card, true);
     }
   }, { passive: true });
   body.addEventListener("pointerout", event => {
     const card = event.target.closest(".dash-card");
-    if (card && !card.contains(event.relatedTarget)) { hoverCard = null; cancelFollow(); }
+    if (card && !card.contains(event.relatedTarget)) {
+      hoverCard = null; cancelFollow();
+      if (presentation.isLibrary()) { clearTimeout(backgroundTimer); backgroundSequence++; }
+    }
   }, { passive: true });
   body.addEventListener("focusin", event => {
+    if (window.__dashboardRestoringFocus) return;
     const card = event.target.closest(".dash-card");
     if (card && card !== pointerFocusCard && body.contains(card)) previewTarget(card);
   });
   const observer = new MutationObserver(records => {
-    for (const record of records) if (record.attributeName === "src" && record.target.tagName === "IMG") imageVersions.set(record.target, ++imageSequence);
+    if (records.some(record => ["data-pct", "data-unlocked", "data-total", "data-updated", "data-platform"].includes(record.attributeName) && record.oldValue !== record.target.getAttribute(record.attributeName))) window.DashboardViews?.refresh();
     // 3D tilt updates CSS variables each frame. Only display changes from
-    // filtering affect sections; they must not trigger per-frame grid work.
+    // filtering affect the visible library; they must not trigger per-frame grid work.
     if (!records.some(record => {
       if (record.target.closest?.(".dash-preview")) return false;
       if (record.type === "attributes" && record.attributeName === "style") {
@@ -503,28 +515,44 @@
     schedule();
   });
   observer.observe(grid, { childList: true, subtree: true, attributes: true, attributeOldValue: true, attributeFilter: ["data-platform", "data-pct", "data-unlocked", "data-total", "data-updated", "style", "src", "class", "aria-disabled", "disabled"] });
-  new MutationObserver(() => { if (window.__dashboardOpen) { delete shelfHost.dataset.signature; schedule(); } })
+  new MutationObserver(() => { if (window.__dashboardOpen) { schedule(); } })
     .observe(panel.parentElement, { attributes: true, attributeFilter: ["class", "aria-hidden"] });
-  new MutationObserver(schedule).observe(panel, { attributes: true, attributeFilter: ["class", "data-card-layout"] });
-  document.getElementById("dashboardPlatformFilter")?.addEventListener("change", () => { delete shelfHost.dataset.signature; schedule(); });
-  document.getElementById("dashboardSearchInput")?.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => { delete shelfHost.dataset.signature; schedule(); }, 200); });
+  new MutationObserver(records => {
+    if (presentation.isConsole() && records.some(record => record.attributeName === "data-card-layout")) details.updateLayout();
+    schedule();
+  }).observe(panel, { attributes: true, attributeFilter: ["class", "data-card-layout"] });
+  document.getElementById("dashboardPlatformFilter")?.addEventListener("change", () => { schedule(); });
+  document.getElementById("dashboardSearchInput")?.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => { schedule(); }, 200); });
   for (const channel of ["configs:changed", "playtime:update", "playtime:last-played-updated", "achievements:file-updated"]) window.api.on(channel, payload => {
-    delete shelfHost.dataset.signature;
-    if (channel === "configs:changed") artworkCache.clear();
-    if (channel === "configs:changed" && mainBackgroundName) void updateMainBackground();
+    const names = window.DashboardLibraryModel?.namesFrom(payload) || [];
+    const targeted = names.length > 0;
+    if (channel === "configs:changed") { if (targeted) for (const name of names) artworkCache.delete(name); else artworkCache.clear(); }
+    if (channel === "configs:changed" && mainBackgroundName && (!targeted || names.includes(mainBackgroundName))) void updateMainBackground(mainBackgroundName, true);
     if (channel === "playtime:update") details.updatePlaytime(payload);
-    else if ((channel === "configs:changed" && details.isOpen()) || payload?.configName === details.current()) details.refresh();
+    else if (channel === "playtime:last-played-updated") details.updateLastPlayed(payload);
+    else if ((channel === "configs:changed" && details.isOpen() && (!targeted || names.includes(details.current()))) || payload?.configName === details.current()) details.refresh();
     schedule();
   });
-    window.api.on("update-image", payload => { artworkCache.clear(); backgroundSource = ""; if (details.isOpen()) void details.refreshArtwork(payload); if (mainBackgroundName) void updateMainBackground(); });
-  window.api.on("config:schema-ready", payload => { artworkCache.clear(); if (details.isOpen() && payload?.name === details.current()) details.refresh(); });
+  function invalidateArtwork(payload) {
+    const affected = cardName => window.DashboardLibraryModel.matchesArtwork(cardName, payload);
+    for (const key of artworkCache.keys()) if (affected(key)) artworkCache.delete(key);
+    return affected;
+  }
+  window.api.on("update-image", payload => {
+    const affected = invalidateArtwork(payload);
+    if (details.isOpen() && affected(details.current())) void details.refreshArtwork(payload);
+    if (mainBackgroundName && affected(mainBackgroundName)) void updateMainBackground(mainBackgroundName, true);
+    if (presentation.isLibrary()) previewTarget(window.DashboardNavigation?.focusedCard());
+  });
+  window.api.on("config:schema-ready", payload => { invalidateArtwork(payload); if (details.isOpen() && payload?.name === details.current()) details.refresh(); });
   function localize() {
     for (const [key, input] of settingsControls) {
       const label = input.parentElement.querySelector("label"), field = [...spec.flags, ...spec.numbers, ...spec.sectionNumbers].find(row => row[0] === key);
       if (label && field) (label.querySelector("span") || label).textContent = text(`dashboard.ui.${field[1]}`, field[2]);
     }
-    summary.textContent = text("dashboard.ui.appearance", "Dashboard appearance");
-    delete shelfHost.dataset.signature; refreshHints(); details.localize(); schedule();
+    summary.textContent = text("dashboard.ui.appearance", "Dashboard Customisation");
+    presentation.localize();
+    refreshHints(); details.localize(); schedule();
   }
   document.addEventListener("keydown", event => {
     if (preferences.dashboardControllerHints) { gamepadId = ""; refreshHints(); }
@@ -535,20 +563,16 @@
     }
   }, true);
   function viewAction(action) {
-    const menu = document.getElementById("dashboardViewMode");
-    if (!window.__dashboardOpen || !menu?.open || menu.closest("[inert]") || window.__dashboardContextMenuOpen) return false;
-    if (action === "BACK") { menu.open = false; menu.querySelector("summary").focus({ preventScroll: true }); return true; }
-    const controls = [...menu.querySelectorAll("[data-view]")], current = controls.indexOf(document.activeElement);
-    if (action === "CONFIRM") { if (current >= 0) controls[current].click(); else controls[0]?.focus(); return true; }
-    if (["UP", "DOWN", "HOME", "END"].includes(action)) {
-      const index = action === "HOME" ? 0 : action === "END" ? controls.length - 1 : (current + (action === "UP" ? -1 : 1) + controls.length) % controls.length;
-      controls[index]?.focus({ preventScroll: true }); return true;
-    }
-    return false;
+    if (!window.__dashboardOpen || panel.closest("[inert]") || window.__dashboardContextMenuOpen) return false;
+    return window.DashboardNavigation?.menuAction(action) || false;
   }
   window.DashboardExperience = {
-    hydrate, localize, readPreferences: () => ({ ...preferences }), preview, refreshLayout: layout.refresh,
-    handleControllerAction: action => action === "PREVIEW" ? (previewFromShortcut(), true) : viewAction(action) || details.action(action),
+    beforeConfigDeletion(names) { if (names.includes(details.current())) details.close(); },
+    hydrate, localize, readPreferences: () => ({ ...preferences, ...window.DashboardViews?.cardLayouts() }), isPreviewEnabled, preview, refreshLayout: layout.refresh,
+    cardLayoutsChanged(patch) { preferences = spec.normalize({ ...preferences, ...patch }); apply(); },
+    handleControllerAction: action => document.activeElement?.matches('select[data-sel-open="1"]') ? false : viewAction(action) || window.DashboardNavigation?.searchAction(action) ||
+      (action === "BACK" && !window.__dashboardContextMenuOpen && presentation.closeLibrary()) ||
+      (action === "PREVIEW" ? (previewFromShortcut(), true) : !presentation.isLibrary() && details.action(action)),
     noteGamepad(pad) { window.DashboardNavigation?.noteInput("navigation"); const id = pad?.id || ""; if (id !== gamepadId) { gamepadId = id; refreshHints(); } },
   };
   void window.api.loadPreferences().then(hydrate).catch(console.warn);
