@@ -30236,8 +30236,11 @@
             .filter((entry) => !!entry.configName);
 
         let dashboardLibraryView = false;
+        // Categories can filter the open Library without changing its layout.
+        // Keep its initial all-games filter separate from the visual context.
+        let dashboardLibraryShowAll = false;
         const getDashboardViewSelection = () => {
-          if (dashboardLibraryView) return ["configs"];
+          if (dashboardLibraryShowAll) return ["configs"];
           const stored = getDashboardSetting("viewSections", DASH_VIEW_SECTIONS_STORE);
           if (window.DashboardViewSettings.valid(stored)) return window.DashboardViewSettings.normalize(stored);
           const migrated = window.DashboardViewSettings.migrateSelection(stored) || window.DashboardViewSettings.migrate(
@@ -30252,6 +30255,7 @@
           library: (open) => {
             if (dashboardLibraryView === !!open) return;
             dashboardLibraryView = !!open;
+            dashboardLibraryShowAll = !!open;
             syncDashboardCardLayout();
             renderDashboardCollectionGallery();
           },
@@ -35556,7 +35560,7 @@
         dashboardViewModeSelect?.addEventListener("click", (event) => {
           const option = event.target.closest("[data-view]");
           if (!option) return;
-          dashboardLibraryView = false;
+          dashboardLibraryShowAll = false;
           const selected = window.DashboardViewSettings.toggle(getDashboardViewSelection(), option.dataset.view);
           const previous = getDashboardViewSelection()[0];
           dashboardLimitAnchorName = "";
