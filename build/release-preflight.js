@@ -25,7 +25,7 @@ async function preflight({ root = path.resolve(__dirname, ".."), tag = "", env =
   const publicRelease = !!tag && env.GITHUB_REPOSITORY?.toLowerCase() === "pserban93/achievements" && env.RELEASE_REPOSITORY_PRIVATE === "false";
   if (publicRelease) assertPublicSettings(pkg);
   for (const file of ["build/build-platform.js", "build/build-decky-plugin.js", "build/prepare-macos.js", "build/macos-signing-policy.js",
-    "build/worker-runtime.js", "build/verify-platform-package.js", "build/release-artifacts.js", "build/prepare-release-draft.js",
+    "build/worker-runtime.js", "build/verify-platform-package.js", "build/release-artifacts.js", "build/prepare-release-draft.js", "build/release-lookup.js",
     "build/macos-schema-source.json", "build/linux-recorder-sources.json", "tools/schema_parse.zip",
     "integrations/decky/package-lock.json", "integrations/decky/src/index.tsx", "native/macos/controller.swift", "native/macos/recorder.swift"]) {
     if (!fs.statSync(path.join(root, file)).isFile()) throw Error(`Missing release input: ${file}`);

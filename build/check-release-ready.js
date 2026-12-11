@@ -1,6 +1,7 @@
 "use strict";
 const fs = require("fs"), path = require("path"), cp = require("child_process"), yaml = require("yaml");
 const { validateTag, preflight, assertPublicSettings } = require("./release-preflight");
+const { findRelease } = require("./release-lookup");
 
 function checkWindowsMetadata(info, version, assets) {
   if (info?.version !== version || !Array.isArray(info.files) || !info.files.length) throw Error("Windows update metadata has the wrong version or no files");
@@ -30,7 +31,8 @@ async function check({ root = path.resolve(__dirname, ".."), tag = process.argv[
   const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")); validateTag(tag, pkg.version);
   assertPublicSettings(pkg);
   const plugin = JSON.parse(fs.readFileSync(path.join(root, "integrations/decky/package.json"), "utf8"));
-  const release = JSON.parse(run(["api", `repos/${repo}/releases/tags/${encodeURIComponent(tag)}`]));
+  const release = findRelease({ repo, tag, run });
+  if (!release) throw Error(`No release exists for ${tag}`);
   if (!release.draft) throw Error("Expected a draft release before publication");
   const required = [`Achievements-Setup-${pkg.version}.exe`, `Achievements-Setup-${pkg.version}.exe.blockmap`, "latest.yml", "SHA256SUMS-linux-macos-decky.txt",
     `Achievements-${pkg.version}-linux-x86_64.AppImage`, `Achievements-${pkg.version}-linux-x64.tar.gz`,

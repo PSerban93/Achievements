@@ -2,6 +2,7 @@
 const fs = require("fs"), path = require("path"), os = require("os"), cp = require("child_process");
 const { validateTag, assertPublicSettings } = require("./release-preflight");
 const { collect } = require("./release-artifacts");
+const { findRelease } = require("./release-lookup");
 
 async function prepareDraft({ root = path.resolve(__dirname, ".."), env = process.env,
   run = args => cp.execFileSync("gh", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }) } = {}) {
@@ -14,9 +15,7 @@ async function prepareDraft({ root = path.resolve(__dirname, ".."), env = proces
     output: path.resolve(env.RELEASE_OUTPUT || ".release-assets"), commit });
   const liveCommit = JSON.parse(run(["api", `repos/${repo}/commits/${encodeURIComponent(tag)}`])).sha;
   if (liveCommit !== commit) throw Error("Remote release tag no longer matches the verified builds");
-  let release;
-  try { release = JSON.parse(run(["api", `repos/${repo}/releases/tags/${encodeURIComponent(tag)}`])); }
-  catch (error) { if (!/HTTP 404/.test(String(error.stderr || error.message))) throw error; }
+  let release = findRelease({ repo, tag, run });
   if (release && (!release.draft || release.tag_name !== tag)) throw Error("Refusing to modify a published release");
   if (!release) {
     const notes = path.join(os.tmpdir(), `achievements-release-notes-${process.pid}.md`);
@@ -24,6 +23,8 @@ async function prepareDraft({ root = path.resolve(__dirname, ".."), env = proces
     try { run(["release", "create", tag, "--repo", repo, "--verify-tag", "--draft", "--target", commit,
       "--title", `Achievements ${pkg.version}`, "--notes-file", notes, ...(pkg.version.includes("-") ? ["--prerelease"] : [])]); }
     finally { fs.unlinkSync(notes); }
+    release = findRelease({ repo, tag, run });
+    if (!release || !release.draft) throw Error("The new draft could not be uniquely identified; no assets were uploaded");
   }
   // A retry can intentionally switch macOS back to manual updates. Never
   // leave a previous channel file pointing to newly replaced unsigned ZIPs.
