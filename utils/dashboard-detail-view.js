@@ -118,27 +118,31 @@ window.DashboardDetailView = {
       const railAnchor = focusedCard?.parentElement === grid ? focusedCard : grid.querySelector(".dashboard-presented");
       const railLeft = grid.scrollLeft, anchorLeft = railAnchor?.offsetLeft || 0;
       panel.dataset.consoleCompact = String(viewport.clientHeight < 600 || panel.clientWidth < 1100);
+      const style = getComputedStyle(panel);
+      const detailsScale = Number.parseFloat(style.getPropertyValue("--console-details-scale")) || 1;
       const css = content && getComputedStyle(content), gap = Number.parseFloat(css?.rowGap) || 0;
       const height = selector => content?.querySelector(selector)?.scrollHeight || 0;
       const introHeight = height(".dashboard-details-intro") + height(".dashboard-details-links") + height(".dashboard-details-tabs") + 2 * gap;
       const facts = content?.querySelector(".dashboard-details-facts"), progress = content?.querySelector(".dashboard-details-progress");
       const statisticsHeight = (facts?.offsetHeight || 0) + (progress?.offsetHeight || 0) + 22;
-      const contentMin = Math.max(150, introHeight, statisticsHeight) + (Number.parseFloat(css?.paddingBottom) || 12);
+      const contentMin = (Math.max(150, introHeight, statisticsHeight) + (Number.parseFloat(css?.paddingBottom) || 12)) * detailsScale;
       const railChrome = Math.max(0, rail.offsetHeight - grid.offsetHeight);
       const viewportCSS = getComputedStyle(viewport);
       const inset = (Number.parseFloat(viewportCSS.paddingTop) || 0) + (Number.parseFloat(viewportCSS.paddingBottom) || 0);
       const budget = Math.max(64, viewport.clientHeight - inset - railChrome - contentMin - 36 - 8);
       const tilt = document.documentElement.getAttribute("data-dashboard-3d") === "true";
-      const style = getComputedStyle(panel);
       const selectedScale = Number.parseFloat(style.getPropertyValue("--console-selected-scale")) || 1.06;
       const landscape = panel.dataset.cardLayout === "landscape";
-      const heightFactor = landscape ? 1.65 * 215 / 460 : panel.dataset.ps5Cards === "false" ? 1.5 : 1;
-      const preferredWidth = Number.parseFloat(panel.style.getPropertyValue("--console-card-width")) || 154;
+      const cardScale = Number.parseFloat(style.getPropertyValue("--console-card-scale")) || 1;
+      const baseWidth = Number.parseFloat(style.getPropertyValue("--console-card-width")) || 154;
+      const preferredWidth = (landscape ? Number.parseFloat(style.getPropertyValue("--console-landscape-width")) || baseWidth * 1.65 : baseWidth) * cardScale;
+      const requestedHeight = (Number.parseFloat(style.getPropertyValue("--console-card-height")) || 0) * cardScale;
+      const heightFactor = requestedHeight > 0 ? requestedHeight / preferredWidth : landscape ? 215 / 460 : panel.dataset.ps5Cards === "false" ? 1.5 : 1;
       const number = (key, fallback) => Number.parseFloat(style.getPropertyValue(key)) || fallback;
       const zoom = number("--dash-3d-zoom", 1.02), lift = number("--dash-3d-lift", 0), perspective = number("--dash-3d-perspective", 900);
       const angleX = number("--dash-3d-tilt-limit-x", 0), angleY = number("--dash-3d-tilt-limit-y", 0);
       function insets(width) {
-        const w = width * (landscape ? 1.65 : 1) + 2, h = width * heightFactor + 2;
+        const w = width + 2, h = width * heightFactor + 2;
         let vertical = h * (selectedScale - 1) + 8, horizontal = w * (selectedScale - 1) / 2 + 8;
         if (tilt) for (const x of [-angleX, -angleX / 2, 0, angleX / 2, angleX]) for (const y of [-angleY, 0, angleY]) {
           const matrix = new DOMMatrix(); matrix.m34 = -1 / perspective;
@@ -162,7 +166,8 @@ window.DashboardDetailView = {
         if (mid * heightFactor + 2 + 2 * insets(mid).vertical <= budget) low = mid; else high = mid;
       }
       const fittedWidth = Math.max(1, low), padding = insets(fittedWidth);
-      panel.style.setProperty("--console-fit-card-width", fittedWidth + "px");
+      panel.style.setProperty("--console-fit-card-width", fittedWidth / (landscape ? 1.65 : 1) + "px");
+      panel.style.setProperty("--console-fit-card-height", fittedWidth * heightFactor + "px");
       panel.dataset.consoleTinyRail = String(fittedWidth * heightFactor < 80);
       panel.style.setProperty("--console-rail-padding-y", padding.vertical + "px");
       panel.style.setProperty("--console-rail-padding-x", Math.max(18, padding.horizontal) + "px");

@@ -26,11 +26,17 @@ async function preflight({ root = path.resolve(__dirname, ".."), tag = "", env =
   if (publicRelease) assertPublicSettings(pkg);
   for (const file of ["build/build-platform.js", "build/build-decky-plugin.js", "build/prepare-macos.js", "build/macos-signing-policy.js",
     "build/worker-runtime.js", "build/verify-platform-package.js", "build/release-artifacts.js", "build/prepare-release-draft.js", "build/release-lookup.js",
-    "build/macos-schema-source.json", "build/linux-recorder-sources.json", "tools/schema_parse.zip",
+    "build/linux-recorder-sources.json", "tools/schema_parse.zip",
     "integrations/decky/package-lock.json", "integrations/decky/src/index.tsx", "native/macos/controller.swift", "native/macos/recorder.swift"]) {
     if (!fs.statSync(path.join(root, file)).isFile()) throw Error(`Missing release input: ${file}`);
   }
   await require("./verify-schema-parse-linux").verify({ projectDir: root });
+  const macosArches = env.SCHEMA_PARSE_MACOS_ARCHES
+    ? env.SCHEMA_PARSE_MACOS_ARCHES.split(",").map(arch => arch.trim())
+    : tag ? ["x64", "arm64"] : [];
+  for (const arch of new Set(macosArches)) {
+    require("./prepare-macos").verifySchemaRuntime({ arch, directory: path.join(root, "tools") });
+  }
   const result = { version: pkg.version, ref: commit, tag, publishDraft: publicRelease };
   if (env.GITHUB_OUTPUT) fs.appendFileSync(env.GITHUB_OUTPUT, `ref=${commit}\ntag=${tag}\npublish_draft=${publicRelease}\n`);
   console.log(JSON.stringify(result)); return result;

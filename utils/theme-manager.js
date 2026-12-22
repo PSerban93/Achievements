@@ -52,6 +52,10 @@ const CUSTOM_THEME_TOKEN_NAMES = new Set([
   "app-select-option-selected-text",
   "app-select-option-disabled-text",
   "app-image-bg",
+  "app-dashboard-stats-bg",
+  "app-dashboard-stats-text",
+  "app-dashboard-stats-icon",
+  "app-dashboard-stats-border",
   "app-radius-xs",
   "app-radius-sm",
   "app-radius-md",
@@ -314,6 +318,13 @@ function listThemes() {
   ensureUserThemes();
   const themes = [];
   const seen = new Set();
+  const included = new Set(BUILTIN_THEME_IDS);
+  if (fs.existsSync(defaultThemesFolder)) {
+    for (const entry of fs.readdirSync(defaultThemesFolder, { withFileTypes: true })) {
+      if (!entry.isFile() || path.extname(entry.name).toLowerCase() !== ".json") continue;
+      try { included.add(readThemeFile(path.join(defaultThemesFolder, entry.name))?.id); } catch {}
+    }
+  }
   for (const entry of fs.readdirSync(userThemesFolder, { withFileTypes: true })) {
     if (!entry.isFile() || path.extname(entry.name).toLowerCase() !== ".json") {
       continue;
@@ -322,6 +333,7 @@ function listThemes() {
     try {
       const theme = readThemeFile(filePath);
       if (!theme || seen.has(theme.id)) continue;
+      theme.canDelete = !included.has(theme.id) && !fs.existsSync(path.join(defaultThemesFolder, entry.name));
       seen.add(theme.id);
       themes.push(theme);
     } catch {

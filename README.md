@@ -183,6 +183,8 @@ Browser-based metadata helpers inherit explicitly selected Linux sandbox, displa
 
 **Build locally:** use Node.js 24 on Linux x64, run `npm ci --include=dev --include=optional`, then `npm run dist:linux`. Output goes to `dist/`: an AppImage, a portable `.tar.gz`, and the separate Decky ZIP. Recorder preparation can install missing build prerequisites; Bazzite uses a rootless Podman build when host prerequisites are missing. Do not copy Windows `node_modules` onto Linux. See the [development notes](#experimental-linux--macos-builds) and [Linux recording build guide](docs/build/linux-recording.md#build).
 
+Schema Parse is compiled separately on Linux. Add the verified `tools/schema_parse_linux.tar.gz` and its provenance JSON to the repository together. Achievements checks and bundles that precompiled runtime; its build does not compile the generator or install its Python dependencies. The bundled generator requires glibc 2.38 or newer; Python is included. The importer accepts both old and new image layouts.
+
 <a id="macos-experimental"></a>
 
 ### macOS
@@ -201,7 +203,7 @@ macOS builds include the shared application, native Schema Parse, a background c
 | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Dashboard, configs, schemas and tracking | Shared UI and file watchers read supported native save paths and Wine-prefix sources. Windows-only launchers are separate integrations.                                                                                                                                                                                                                         |
 | Game launch and process matching         | Native executables and `.app` bundles are supported. App bundles launch through macOS `open`; `CFBundleExecutable` identifies the real process for playtime. Verified native metadata can repair old Windows `.exe` process names. Wine/launcher integration still needs separate validation; a found Windows executable alone is not a configured Wine runner. |
-| Steam schema generation                  | The Mac build prepares and bundles a native `generate_emu_config` runtime for its own x64/arm64 architecture, including Python and dependencies. Installed users do not need Python or the Linux/Windows executable. Steam API / official JSON, SteamCommunity and SteamDB fallbacks remain available. [Runtime details](docs/build/macos.md#schema-parse)      |
+| Steam schema generation                  | The Mac build verifies and bundles a precompiled native `generate_emu_config` runtime for its own x64/arm64 architecture, including Python and dependencies. Installed users do not need Python or the Linux/Windows executable. Steam API / official JSON, SteamCommunity and SteamDB fallbacks remain available. [Runtime details](docs/build/macos.md#schema-parse)      |
 | Notifications and overlay                | Non-activating macOS panel windows support fullscreen Spaces, with Interaction Mode drag and shared resize/scale controls. The Linux X11/KDE helper is not used.                                                                                                                                                                                                |
 | Controller                               | The bundled GameController helper supplies background input to the overlay; main-window navigation uses the browser Gamepad API. Overlay navigation and configured controller actions use the shared controller manager. PS/Home/touchpad availability depends on the controller and macOS.                                                                     |
 | Startup                                  | Add `/Applications/Achievements.app` manually in **System Settings → General → Login Items & Extensions → Open at Login → +**. The in-app Start with system checkbox is hidden on macOS; **Start in tray** still controls whether the main window appears at startup.                                                                                           |
@@ -210,14 +212,14 @@ macOS builds include the shared application, native Schema Parse, a background c
 
 **Start in tray** can be reopened through the menu-bar icon or Dock activation. A macOS Recent Applications entry is separate from an actively running application and is not evidence of another Achievements instance.
 
-**Build on a Mac**, using Node.js 24, Git, Xcode Command Line Tools and Python 3.11+ (3.12 is the CI baseline), with Node/Python matching the target architecture:
+**Build on a Mac**, using Node.js 24, Git, Xcode Command Line Tools and the precompiled Schema Parse archive/provenance for the target architecture. Node must match that architecture:
 
 ```sh
 npm ci --include=dev --include=optional
 npm run dist:mac
 ```
 
-This prepares the native generator/controller/recorder and writes `.dmg` and `.zip` artifacts under `dist/`, without publishing them. Installed users do not need Python or development tools. `npm run pack:mac` produces the unpacked application; `npm run prepare:mac` prepares only the native components. An explicit `-- --arch=arm64` or `-- --arch=x64` must match the active Node/Python architecture. Do not reuse Windows/Linux `node_modules`. See [Build from source](#build-from-source) and [the complete Mac build guide](docs/build/macos.md#build-locally).
+This verifies the supplied Schema Parse archive, prepares the native controller/recorder and writes `.dmg` and `.zip` artifacts under `dist/`, without publishing them. Python is bundled in the precompiled generator and is not required on the machine packaging Achievements. `npm run pack:mac` produces the unpacked application; `npm run prepare:mac` verifies Schema Parse and prepares the controller/recorder helpers. An explicit `-- --arch=arm64` or `-- --arch=x64` must match the active Node architecture and supplied generator archive. Do not reuse Windows/Linux `node_modules`. See [Build from source](#build-from-source) and [the complete Mac build guide](docs/build/macos.md#build-locally).
 
 <a id="first-run-onboarding-auto-config-gate"></a>
 
@@ -1490,7 +1492,7 @@ Install **Node.js 24**, its bundled npm, and Git. Check `node --version` before 
 | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Windows x64       | Rust MSVC toolchain and Visual Studio C++ Build Tools with the Windows SDK. Native capture and replay components are prepared by the build.                                                          |
 | Linux x64         | Recorder build tools/libraries are prepared on supported distributions. Bazzite/Fedora Atomic can use rootless Podman. See [Linux prerequisites](docs/build/linux-recording.md#build).               |
-| macOS x64 / arm64 | macOS 13+, Xcode Command Line Tools and Python 3.11+ (3.12 is used by the workflow). Node and Python must match the target architecture. See [Mac prerequisites](docs/build/macos.md#build-locally). |
+| macOS x64 / arm64 | macOS 13+, Xcode Command Line Tools and the precompiled Schema Parse archive/provenance for the target architecture. Node must match that architecture. See [Mac prerequisites](docs/build/macos.md#build-locally). |
 
 ### Clone and install
 
@@ -1530,7 +1532,7 @@ Run the command for the current operating system from the repository root:
 
 Output is written to `dist/`: the Windows installer, Linux AppImage and portable tar.gz, or macOS DMG and ZIP. `dist:linux` also creates a separate `Achievements-Decky-<plugin-version>.zip` for installation through Decky. The `pack` commands create an application folder, not an installer. Windows also supports [self-signed, signed and unsigned installers](#windows-code-signing).
 
-Windows builds prepare only Windows native helpers; Linux and Mac helpers are prepared by their respective commands. Mac packages use the build environment's architecture. Passing `-- --arch=arm64` or `-- --arch=x64` must match Node/Python and does not enable cross-compilation. See [macOS signing and installation](docs/build/macos.md#build-locally) before distributing a Mac package.
+Windows builds prepare only Windows native helpers; Linux and Mac capture/controller helpers are prepared by their respective commands. Schema Parse is bundled from supplied precompiled archives. Mac packages use the build environment's architecture. Passing `-- --arch=arm64` or `-- --arch=x64` must match Node and the supplied archive; it does not enable cross-compilation. See [macOS signing and installation](docs/build/macos.md#build-locally) before distributing a Mac package.
 
 <a id="windows-code-signing"></a>
 

@@ -18,10 +18,13 @@
       star: "m12 3 2.8 5.7 6.3.9-4.6 4.5 1.1 6.3L12 17.4l-5.6 3 1.1-6.3L3 9.6l6.2-.9Z",
       search: "M21 21l-5-5m2-6a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z",
       check: "m5 12 4 4L19 6",
+      trash: "M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7",
     }[name]);
     svg.append(shape); return svg;
   }
-  const handles = node => node instanceof HTMLSelectElement && (node.id === "presetDropdown" || /PresetDropdown$/i.test(node.id));
+  const handles = node => node instanceof HTMLSelectElement && (node.id === "appThemeSelect" || node.id === "presetDropdown" || /PresetDropdown$/i.test(node.id));
+  const isTheme = select => select?.id === "appThemeSelect";
+  let deletable = new Set(), deleting = false, catalogueRevision = 0;
   let owner = null, panel = null, search = null, tabs = null, list = null, status = null, heading = null, hint = null;
   let selectedTab = "all", tabChoices = [];
   let rows = [], active = -1, observer = null, layoutObserver = null, favoriteReady = false, loading = null;
@@ -50,6 +53,13 @@
     return loading;
   }
   function entries(select) {
+    if (isTheme(select)) {
+      const themes = window.__appThemeRegistryPayload?.themes || [];
+      return [...select.options].filter(option => !option.disabled && !option.hidden).map(option => ({
+        value: option.value, id: option.value, kind: "theme", key: "", label: option.label || option.textContent,
+        category: themes.find(theme => theme.id === option.value)?.canDelete ? "custom" : "included",
+      }));
+    }
     const sanSelect = /sanPresetDropdown$/i.test(select.id);
     const progress = select.id === "settings-progressPresetDropdown";
     const catalogue = document.getElementById("presetDropdown");
@@ -66,7 +76,7 @@
       if (seen.has(key)) continue; seen.add(key);
       const sourceGroup = san ? null : [...catalogue?.options || []].find(item => item.value === raw)?.closest("optgroup");
       const custom = [group, sourceGroup].some(node => node?.dataset?.i18nLabel === "userPresetsGroupLabel" || node?.label === t("userPresetsGroupLabel", "Users Presets"));
-      result.push({ value: option.value, key, label: option.label || option.textContent || raw,
+      result.push({ value: option.value, id: raw, kind: san ? "san" : "native", key, label: option.label || option.textContent || raw,
         category: !raw ? "default" : san ? "san" : method ? "methods" : custom ? "custom" : "included" });
     }
     return result;
@@ -127,17 +137,18 @@
     if (owner.disabled) { close(false); return; }
     const previous = rows[active]?.entry.value ?? owner.value;
     const focused = list.contains(document.activeElement), onStar = document.activeElement?.classList.contains("preset-picker-star");
+    const onDelete = document.activeElement?.classList.contains("preset-picker-delete");
     const focusedTab = tabs.contains(document.activeElement);
     heading.textContent = owner.labels?.[0]?.textContent.trim().replace(/:\s*$/, "") || t("label.settings-presetDropdown", "Achievement Presets");
-    search.placeholder = t("presetSelector.search", "Search presets…"); search.setAttribute("aria-label", search.placeholder);
+    search.placeholder = isTheme(owner) ? t("customisationAssets.searchThemes", "Search themes…") : t("presetSelector.search", "Search presets…"); search.setAttribute("aria-label", search.placeholder);
     const terms = normalize(search.value).split(/\s+/).filter(Boolean);
     const inventory = entries(owner);
     tabChoices = [
       ["all", t("achievements.statusFilterAll", "All")], ["favorites", t("presetSelector.favorites", "Favorites")],
       ["included", t("presetSelector.tabIncluded", "Included")], ["custom", t("presetSelector.tabCustom", "Custom")],
       ["san", "SAN"], ["methods", t("presetSelector.tabMethods", "Methods")],
-    ].filter(([id]) => ["all", "favorites"].includes(id) || inventory.some(entry => entry.category === id) &&
-      (id !== "san" || inventory.some(entry => entry.category !== "san" && entry.category !== "default")));
+    ].filter(([id]) => !(isTheme(owner) && id === "favorites") && (["all", "favorites"].includes(id) || inventory.some(entry => entry.category === id) &&
+      (id !== "san" || inventory.some(entry => entry.category !== "san" && entry.category !== "default"))));
     if (terms.length || !tabChoices.some(([id]) => id === selectedTab)) selectedTab = "all";
     const tabFragment = document.createDocumentFragment();
     for (const [id, label] of tabChoices) {
@@ -164,7 +175,7 @@
       choose.addEventListener("click", () => commit(entry.value));
       choose.addEventListener("focus", () => highlight(index));
       node.append(choose);
-      let star = null;
+      let star = null, remove = null;
       if (entry.key) {
         const saved = favorites.has(entry.key); star = element("button", "preset-picker-star"); star.type = "button";
         star.disabled = !favoriteReady; star.setAttribute("aria-pressed", String(saved)); star.classList.toggle("is-favorite", saved);
@@ -173,18 +184,51 @@
         star.addEventListener("click", event => { event.stopPropagation(); void toggleFavorite(entry.key); });
         star.addEventListener("focus", () => highlight(index)); node.append(star);
       }
+      if (deletable.has(`${entry.kind}:${entry.id}`)) {
+        remove = element("button", "preset-picker-delete"); remove.type = "button";
+        const label = t("customisationAssets.delete", "Delete");
+        remove.title = label; remove.setAttribute("aria-label", `${label}: ${entry.label}`); remove.append(icon("trash"));
+        remove.addEventListener("focus", () => highlight(index));
+        remove.addEventListener("click", event => { event.stopPropagation(); void deleteEntry(entry); }); node.append(remove);
+      }
       node.addEventListener("pointerenter", () => {
         if (!list.contains(document.activeElement)) highlight(index);
       });
-      rows.push({ entry, node, choose, star }); items.append(node);
+      rows.push({ entry, node, choose, star, remove }); items.append(node);
     }
     fragment.append(items);
     list.replaceChildren(fragment);
-    status.textContent = lastError ? t("presetSelector.saveFailed", "Favorites could not be saved. Please try again.") : (!rows.length ? t("presetSelector.noResults", "No matching presets.") : "");
+    status.textContent = lastError ? t("presetSelector.saveFailed", "Favorites could not be saved. Please try again.") : (!rows.length ? isTheme(owner) ? t("customisationAssets.noThemes", "No matching themes.") : t("presetSelector.noResults", "No matching presets.") : "");
     status.hidden = !status.textContent;
     highlight(Math.max(0, rows.findIndex(row => row.entry.value === previous)), focused, onStar);
+    if (focused && onDelete && rows[active]?.remove) rows[active].remove.focus({ preventScroll: true });
     if (focusedTab || focused && !rows.length) selectedTabButton()?.focus({ preventScroll: true });
-    renderHint(); position();
+    renderHint();
+    if (isTheme(owner)) hint.firstElementChild?.remove();
+    hint.classList.toggle("is-theme", isTheme(owner)); position();
+  }
+  async function deleteEntry(entry = rows[active]?.entry) {
+    if (!entry || deleting || !deletable.has(`${entry.kind}:${entry.id}`)) return;
+    const select = owner, query = search.value;
+    deleting = true; close();
+    try {
+      if (!await window.CustomisationAssetsUI?.confirm(entry.label)) return;
+      await saveQueue;
+      const result = await window.api.deleteCustomisationAsset({ kind: entry.kind, id: entry.id });
+      if (!result?.ok) {
+        const busy = result?.code === "IN_USE";
+        window.showNotification?.(t(busy ? "customisationAssets.inUse" : "customisationAssets.deleteFailed",
+          busy ? "Close the preview or wait for the notification to finish, then try again." : "Could not delete the item. Please try again."), "#ff5555");
+        return;
+      }
+      if (entry.key) { favorites.delete(entry.key); persisted.delete(entry.key); ++revision; cacheFavorites(); }
+      await window.CustomisationAssetsUI?.refresh(entry.kind);
+    } catch {
+      window.showNotification?.(t("customisationAssets.deleteFailed", "Could not delete the item. Please try again."), "#ff5555");
+    } finally {
+      deleting = false;
+      if (select?.isConnected && !select.closest(".hidden")) open(select, query);
+    }
   }
   async function toggleFavorite(key = rows[active]?.entry.key) {
     if (!key || !await loadFavorites()) return;
@@ -224,7 +268,8 @@
   function open(select, query = "") {
     if (!handles(select) || select.disabled) return false;
     if (owner === select) return true;
-    close(false); window.ConfigListSearch?.close(false); owner = select; selectedTab = "all";
+    close(false); window.ConfigListSearch?.close(false); owner = select; selectedTab = "all"; deletable = new Set();
+    const requestRevision = ++catalogueRevision;
     panel = element("div", "preset-picker"); panel.id = "presetPickerPopup";
     panel.setAttribute("role", "dialog"); panel.setAttribute("aria-labelledby", "presetPickerTitle");
     const header = element("div", "preset-picker-header"); heading = element("div", "preset-picker-title"); heading.id = "presetPickerTitle";
@@ -249,7 +294,13 @@
     }
     window.addEventListener("resize", position); document.addEventListener("scroll", position, true);
     window.visualViewport?.addEventListener("resize", position);
-    void loadFavorites(); return true;
+    void loadFavorites();
+    if (isTheme(select)) void window.CustomisationAssetsUI?.refresh("theme").catch(() => {});
+    void window.api?.listDeletableCustomisationAssets?.().then(assets => {
+      if (owner !== select || requestRevision !== catalogueRevision) return;
+      deletable = new Set((Array.isArray(assets) ? assets : []).map(asset => `${asset.kind}:${asset.id}`)); render();
+    }).catch(() => {});
+    return true;
   }
   function action(name) {
     if (!panel) return false;
@@ -263,12 +314,20 @@
     else if ((onSearch && name === "DOWN") || (name === "UP" && active === 0 && list.contains(document.activeElement))) selectedTabButton()?.focus({ preventScroll: true });
     else if (name === "UP" || name === "DOWN") highlight(active + (name === "DOWN" ? 1 : -1), true);
     else if (name === "HOME" || name === "END") highlight(name === "HOME" ? 0 : rows.length - 1, true);
-    else if (name === "LEFT" || name === "RIGHT") highlight(active, true, name === "RIGHT");
+    else if (name === "LEFT" || name === "RIGHT") {
+      const row = rows[active];
+      if (row) {
+        const controls = [row.choose, row.star, row.remove].filter(button => button && !button.disabled);
+        const index = Math.max(0, controls.indexOf(document.activeElement));
+        controls[Math.max(0, Math.min(controls.length - 1, index + (name === "RIGHT" ? 1 : -1)))]?.focus({ preventScroll: true });
+      }
+    }
     else if (name === "CONFIRM") {
       if (onSearch && window.OnScreenKeyboard?.open(search)) return true;
-      if (document.activeElement === rows[active]?.star) void toggleFavorite(); else commit();
+      if (document.activeElement === rows[active]?.remove) void deleteEntry();
+      else if (document.activeElement === rows[active]?.star) void toggleFavorite(); else commit();
     } else if (name === "BACK") close();
-    else if (name === "OPTIONS" && !onTab) void toggleFavorite();
+    else if (name === "OPTIONS" && !onTab && !isTheme(owner)) void toggleFavorite();
     else if (name === "SEARCH") { search.focus(); search.select(); }
     return true;
   }

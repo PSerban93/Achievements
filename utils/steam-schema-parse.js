@@ -3,7 +3,7 @@ const fs = require("fs");
 const crypto = require("crypto");
 const { execFile, spawn } = require("child_process");
 const { promisify } = require("util");
-const { watchGenerationProcess } = require("./generation-process-timeout");
+const { watchSchemaParseProcess, normalizeAppId } = require("./schema-parse-process-budget");
 const { coordinateSchemaParse } = require("./schema-parse-coordinator");
 const { createLogger } = require("./logger");
 const { schemaConnectionFailure } = require("./schema-download-warning");
@@ -25,11 +25,11 @@ const SCHEMA_PARSE_BATCH_CHUNK_SIZE = 20;
 const SCHEMA_PARSE_AUTH_RETRY_DELAY_MS = 30000;
 const SCHEMA_PARSE_CHUNK_DELAY_MS = 7000;
 const SCHEMA_PARSE_OUTPUT_DIR_NAMES = ["output", "_OUTPUT"];
-const SCHEMA_PARSE_GAME_TIMEOUT_MS = 180000;
 const SCHEMA_PARSE_MUTABLE_NAMES = [
   "my_login.txt",
   "refresh_tokens.json",
   "top_owners_ids.txt",
+  ".top-owners-refresh.json",
   "output",
   "_OUTPUT",
 ];
@@ -108,24 +108,6 @@ async function computeFileHash(filePath = "") {
   return hash.digest("hex");
 }
 
-function copyRecursive(sourceDir, destDir, options = {}) {
-  const excludeDirs = new Set(options.excludeDirs || []);
-  const copyIfMissingOnly = new Set(options.copyIfMissingOnly || []);
-  fs.mkdirSync(destDir, { recursive: true });
-  const entries = fs.readdirSync(sourceDir, { withFileTypes: true });
-  for (const entry of entries) {
-    if (entry.isDirectory() && excludeDirs.has(entry.name)) continue;
-    const sourcePath = path.join(sourceDir, entry.name);
-    const destPath = path.join(destDir, entry.name);
-    if (entry.isDirectory()) {
-      copyRecursive(sourcePath, destPath, options);
-      continue;
-    }
-    if (copyIfMissingOnly.has(entry.name) && fs.existsSync(destPath)) continue;
-    fs.mkdirSync(path.dirname(destPath), { recursive: true });
-    fs.copyFileSync(sourcePath, destPath);
-  }
-}
 
 async function extractSchemaParseArchive(archivePath, runtimeDir, options = {}) {
   if (schemaParsePlatform.format === "tar.gz") return require("./schema-parse-tar").extractLinuxRuntime(archivePath, runtimeDir, options);
@@ -306,6 +288,7 @@ const runtimePreparer = createRuntimePreparer({
   validate: resolveSchemaParseExecutable,
   refreshOwners: updateTopOwnersIds,
   mutableNames: SCHEMA_PARSE_MUTABLE_NAMES,
+  topOwnersTtlMs: TOP_OWNERS_TTL_MS,
 });
 async function ensureSchemaParseRuntimeReady(options = {}) {
   if (!schemaParsePlatform.supported) return { status: "unavailable", fallback: true, reason: "platform-runtime-unavailable", runtimeDir: null };
@@ -329,7 +312,6 @@ function startSchemaParseBootPreparation(options = {}) {
     .then(() => ensureSchemaParseRuntimeReady({
       ...options,
       generationId: options.generationId || `boot-${crypto.randomUUID()}`,
-      refreshTopOwners: true,
       reason: options.reason || "boot",
     }))
     .then((runtime) => {
@@ -394,7 +376,8 @@ async function runGenerateEmuConfig(runtimeDir, appid, options = {}) {
     pending.child.stderr?.setEncoding("utf8");
     pending.child.stdout?.on("data", (chunk) => { streamedStdout += chunk; });
     pending.child.stderr?.on("data", (chunk) => { streamedStderr += chunk; });
-    const deadline = watchGenerationProcess(pending.child, SCHEMA_PARSE_GAME_TIMEOUT_MS, { signal: options.signal });
+    const deadline = watchSchemaParseProcess(pending.child, runtimeDir, [appid], { ...options,
+      onPhase: phase => logger.info("schema-parse:budget:phase", phase) });
     try {
       result = await pending;
       if (deadline.error) throw deadline.error;
@@ -528,7 +511,7 @@ async function executeSchemaParseSingle(runtimeDir, appid, outDir, options = {})
     }
     options.signal?.throwIfAborted();
     const result = classifySchemaParseResult(appid,
-      readSchemaParseGeneratedResult(appid, runResult.appOutputDir, outDir), runResult.stdout);
+      await readSchemaParseGeneratedResult(appid, runResult.appOutputDir, outDir, options), runResult.stdout);
     result.downloadWarnings = [...new Set([...downloadWarnings, ...result.downloadWarnings])];
     if (result?.ok) {
       if (runError) {
@@ -587,7 +570,8 @@ async function runGenerateEmuConfigBatch(runtimeDir, appids = [], options = {}) 
         stdio: ["ignore", "pipe", "pipe"],
       },
     );
-    const deadline = watchGenerationProcess(cp, SCHEMA_PARSE_GAME_TIMEOUT_MS, { signal: options.signal });
+    const deadline = watchSchemaParseProcess(cp, runtimeDir, normalizedAppIds, { ...options,
+      onPhase: phase => logger.info("schema-parse:budget:phase", phase) });
     let deadlineProgress = -1;
     let stdout = "";
     let stdoutLineBuffer = "";
@@ -735,14 +719,6 @@ async function runGenerateEmuConfigBatch(runtimeDir, appids = [], options = {}) 
   };
 }
 
-function copyImageDirectory(sourceDir, destDir) {
-  try {
-    fs.rmSync(destDir, { recursive: true, force: true });
-  } catch {}
-  if (!fs.existsSync(sourceDir)) return false;
-  copyRecursive(sourceDir, destDir);
-  return true;
-}
 
 function copySchemaParseProductInfo(appOutputDir, outDir) {
   const sourcePath = resolveFirstExistingPath(appOutputDir, [
@@ -825,7 +801,7 @@ function findFirstMissingSchemaParseOutputIndex(runtimeDir = "", appids = []) {
   return normalizedAppIds.length;
 }
 
-function readSchemaParseGeneratedResult(appid, appOutputDir, outDir) {
+async function readSchemaParseGeneratedResult(appid, appOutputDir, outDir, options = {}) {
   const schemaJsonPath = path.join(appOutputDir, "steam_settings", "achievements.json");
   const launchConfigPath = resolveFirstExistingPath(appOutputDir, [
     ["info", "launch_config.json"],
@@ -852,13 +828,9 @@ function readSchemaParseGeneratedResult(appid, appOutputDir, outDir) {
       ? "identified-no-achievements" : "ambiguous", count: 0, displayName,
       identified: !!displayName, launchMetadata, reason: "empty-generated-schema" };
   }
-  fs.mkdirSync(outDir, { recursive: true });
-  const outJsonPath = path.join(outDir, "achievements.json");
-  fs.writeFileSync(outJsonPath, JSON.stringify(achievements, null, 2), "utf8");
-
-  const sourceImgDir = path.join(appOutputDir, "steam_settings", "img");
-  const destImgDir = path.join(outDir, "img");
-  copyImageDirectory(sourceImgDir, destImgDir);
+  const imageImport = await require("./schema-parse-images").importSchemaImages(path.join(appOutputDir, "steam_settings"), outDir, achievements,
+    { signal: options.signal, onCleanupError: error => logger.warn("schema-parse:images:cleanup-deferred", { appid, error: error.message }) });
+  if (imageImport.warnings.length) logger.warn("schema-parse:images:partial", { appid, warnings: imageImport.warnings });
   const hasProductInfo = copySchemaParseProductInfo(appOutputDir, outDir);
   require("./game-presentation-metadata").captureSteamOutput(appid, appOutputDir, outDir);
 
@@ -881,10 +853,11 @@ function readSchemaParseGeneratedResult(appid, appOutputDir, outDir) {
 }
 
 async function generateSteamSchemaWithSchemaParseUncoordinated(options = {}) {
-  const appid = String(options.appid || "").trim().replace(/^0+(?=\d)/, "");
-  const outDir = path.resolve(String(options.outDir || "").trim());
+  const appid = normalizeAppId(options.appid);
+  const rawOutDir = String(options.outDir || "").trim();
+  const outDir = rawOutDir ? path.resolve(rawOutDir) : "";
   const userDataDir = normalizeUserDataDir(options.userDataDir);
-  if (!/^\d+$/.test(appid)) {
+  if (!appid) {
     return { ok: false, reason: "invalid-appid" };
   }
   if (!outDir) {
@@ -903,17 +876,18 @@ async function generateSteamSchemasWithSchemaParseBatchUncoordinated(options = {
   const items = Array.isArray(options.items) ? options.items : [];
   const normalizedItems = items
     .map((item) => ({
-      appid: String(item?.appid || "").trim().replace(/^0+(?=\d)/, ""),
-      outDir: path.resolve(String(item?.outDir || "").trim()),
+      appid: normalizeAppId(item?.appid),
+      outDir: String(item?.outDir || "").trim() ? path.resolve(String(item.outDir).trim()) : "",
       resultKey: String(item?.resultKey || item?.appid || "").trim(),
     }))
     .filter(
       (item) =>
-        /^\d+$/.test(item.appid) &&
+        !!item.appid &&
         !!item.outDir &&
         !!item.resultKey,
     );
-  const results = new Map();
+  const results = new Map(items.filter(item => (!normalizeAppId(item?.appid) || !String(item?.outDir || "").trim()) && String(item?.resultKey || item?.appid || "").trim())
+    .map(item => [String(item.resultKey || item.appid).trim(), { ok: false, reason: normalizeAppId(item.appid) ? "invalid-output-dir" : "invalid-appid" }]));
   if (!normalizedItems.length) {
     return { ok: true, results };
   }
@@ -1034,7 +1008,7 @@ async function generateSteamSchemasWithSchemaParseBatchUncoordinated(options = {
         !hasSchemaParseGeneratedAchievements(runtime.runtimeDir, item.appid);
       try {
         const generatedResult = classifySchemaParseResult(item.appid,
-          readSchemaParseGeneratedResult(item.appid, appOutputDir, item.outDir), batchStdout, batchStderr);
+          await readSchemaParseGeneratedResult(item.appid, appOutputDir, item.outDir, options), batchStdout, batchStderr);
         if (generatedResult.ok || ["identified-no-achievements", "not-found"].includes(generatedResult.status)) {
           results.set(item.resultKey, generatedResult);
           continue;
@@ -1104,22 +1078,22 @@ async function generateSteamSchemasWithSchemaParseBatchUncoordinated(options = {
 
 async function generateSteamSchemaWithSchemaParse(options = {}) {
   if (!schemaParsePlatform.supported) return { ok: false, reason: "platform-runtime-unavailable" };
+  if (!normalizeAppId(options.appid)) return { ok: false, reason: "invalid-appid" };
+  if (!String(options.outDir || "").trim()) return { ok: false, reason: "invalid-output-dir" };
   if (process.env.ACHIEVEMENTS_SCHEMA_PARSE_COORDINATED === "1") {
     return coordinateSchemaParse("single", options, () => {});
-  }
-  if (!/^\d+$/.test(String(options.appid || "").trim())) {
-    return { ok: false, reason: "invalid-appid" };
   }
   const runtime = await ensureSchemaParseRuntimeReady(options);
   return coordinateSchemaParse("single", options, () => generateSteamSchemaWithSchemaParseUncoordinated({ ...options, __preparedRuntime: runtime }));
 }
 async function generateSteamSchemasWithSchemaParseBatch(options = {}) {
   if (!schemaParsePlatform.supported) return { ok: false, reason: "platform-runtime-unavailable", results: new Map() };
+  if (!Array.isArray(options.items) || !options.items.some(item => normalizeAppId(item?.appid) && String(item?.outDir || "").trim())) {
+    return { ok: true, results: new Map((Array.isArray(options.items) ? options.items : []).filter(item => String(item?.resultKey || item?.appid || "").trim())
+      .map(item => [String(item.resultKey || item.appid).trim(), { ok: false, reason: normalizeAppId(item.appid) ? "invalid-output-dir" : "invalid-appid" }])) };
+  }
   if (process.env.ACHIEVEMENTS_SCHEMA_PARSE_COORDINATED === "1") {
     return coordinateSchemaParse("batch", options, () => {});
-  }
-  if (!Array.isArray(options.items) || !options.items.some((item) => /^\d+$/.test(String(item?.appid || "").trim()))) {
-    return { ok: true, results: new Map() };
   }
   const runtime = await ensureSchemaParseRuntimeReady(options);
   return coordinateSchemaParse("batch", options, () => generateSteamSchemasWithSchemaParseBatchUncoordinated({ ...options, __preparedRuntime: runtime }));

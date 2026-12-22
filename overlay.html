@@ -9,6 +9,7 @@
     <script src="utils/app-theme.js"></script>
     <script src="utils/controller-button-icons.js"></script>
     <script src="utils/trophy-mode.js"></script>
+    <script src="utils/achievement-icon-view.js"></script>
     <script src="utils/achievement-order.js"></script>
     <script src="utils/overlay-opacity.js"></script>
     <script src="utils/achievement-pins-view.js"></script>
@@ -1490,36 +1491,6 @@
         const q = new URLSearchParams(location.search).get("icon");
         return q ? decodeURIComponent(q) : "";
       }
-      function resolveAchievementIcon(imgEl, cfgPath, rel) {
-        const FALLBACK = getAppIconUrl();
-        const r = String(rel || "");
-        const base = r.split(/[\\/]/).pop();
-
-        const candidates = []
-          .concat(r ? [`${cfgPath}\\${r}`] : [])
-          .concat([
-            `${cfgPath}\\achievement_images\\${base}`,
-            `${cfgPath}\\steam_settings\\achievement_images\\${base}`,
-            `${cfgPath}\\img\\${base}`,
-            `${cfgPath}\\images\\${base}`,
-          ])
-          .filter((v, i, a) => v && a.indexOf(v) === i)
-          .map((p) => `file:///${p.replace(/\\/g, "/")}`);
-
-        let i = 0;
-        const tryNext = () => {
-          if (i >= candidates.length) {
-            imgEl.src = FALLBACK;
-            return;
-          }
-          imgEl.onerror = () => {
-            i++;
-            tryNext();
-          };
-          imgEl.src = candidates[i];
-        };
-        tryNext();
-      }
 
       async function applyOverlayLanguage() {
         const prefs = await loadOverlayPrefs();
@@ -2394,7 +2365,8 @@
             if (imgEl && rarityGlowTierClass) {
               imgEl.classList.add(rarityGlowTierClass);
             }
-            resolveAchievementIcon(imgEl, achievementsDataObj.config_path, rel);
+            window.AchievementIconView.render(imgEl, achievementsDataObj.config_path, rel,
+              { state: isUnlocked ? "unlocked" : "locked", icon, iconGray });
           });
           achievementPinsView.setData(configName, savedAchievementsObj?.achievementPins);
           applyOverlayAchievementViewState();

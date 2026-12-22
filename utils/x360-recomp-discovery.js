@@ -392,6 +392,7 @@ function declaredLauncherGames(root, options = {}) {
   let rejected = false, legacy = false;
   const blocked = options.isBlocked || (() => false);
   for (const context of resolved.contexts) {
+    if (context.platform && context.platform !== "x360recomp") continue;
     // Keep an existing port-specific path wizard ahead of generic declarations,
     // including when it is the only source of the original-game location.
     if (PORTS.some(port => port.pathConfig && port.names.includes(path.basename(context.executable).toLowerCase())) && isPeFile(context.executable)) legacy = true;

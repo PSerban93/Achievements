@@ -204,6 +204,7 @@
       </div>
     </div>
     <script src="utils/i18n-ui.js"></script>
+    <script src="utils/achievement-icon-view.js"></script>
     <script>
       (async function () {
         const docEl = document.documentElement;
@@ -290,15 +291,6 @@
           return isFloat && !Number.isInteger(n) ? n.toFixed(2) : String(n);
         };
 
-        async function resolveAchievementIcon(imgEl, cfgPath, rel) {
-          try {
-            const url = await window.api.resolveIconUrl(cfgPath, rel);
-            imgEl.onerror = null;
-            imgEl.src = url;
-          } catch {
-            imgEl.src = "assets/icon.png";
-          }
-        }
 
         window.api.onProgressUpdate(async (data) => {
           try {
@@ -339,7 +331,8 @@
             percentageEl.hidden = !hasProgress;
             percentageEl.textContent = hasProgress ? `${pct}%` : "";
             scheduleClose(totalDurationMs);
-            await resolveAchievementIcon(imgEl, data.config_path, data.icon);
+            await window.AchievementIconView.render(imgEl, data.config_path, data.icon,
+              { state: "unlocked", icon: data.icon, iconGray: data.icon_gray || data.icongray });
           } catch (e) {
             console.error("[progress.html] render error:", e);
           }

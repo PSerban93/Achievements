@@ -70,6 +70,55 @@ function launcherSources(root) {
   }
   return result;
 }
+function runtimeDeclaration(source) {
+  // Read only literal filenames and a closed OS-extension expression. Python
+  // expressions, imports and launcher helpers are never evaluated.
+  const expressions = [...source.matchAll(/^\s*probe\s*=\s*([^\r\n]+)/gm)].map(match => match[1]);
+  if (new Set(expressions).size !== 1) return null;
+  const expression = expressions[0];
+  const overrideKey = expression.match(/(?:env|os\.environ)\[['"]([A-Z][A-Z0-9_]*_PROBE)['"]\]/)?.[1] || "";
+  let declaration = expression;
+  for (const match of expression.matchAll(/\b([a-z_]\w*)\(\)/gi)) {
+    const body = source.match(new RegExp(`^def ${match[1]}\\([^\\r\\n]*\\):([\\s\\S]*?)(?=^def |$(?![\\s\\S]))`, "m"))?.[1];
+    if (body && /return\s+find_executable\(/.test(body)) declaration = body;
+  }
+  const literal = declaration.match(/find_executable\(\s*(['"])([a-z0-9_.-]+)\1\s*(?:\+\s*([A-Z]\w*))?\s*\)/i);
+  const formatted = declaration.match(/find_executable\(\s*f(['"])([a-z0-9_.-]+)\{([A-Z]\w*)\}\1\s*\)/i);
+  const match = formatted || literal;
+  let name = match?.[2] || "", suffix = match?.[3];
+  if (suffix) {
+    const values = [...source.matchAll(new RegExp(`^${suffix}\\s*=\\s*([^\\r\\n]+)`, "gm"))].map(item => item[1].trim());
+    if (!values.length && !formatted && suffix === "EXE_SUFFIX") name += process.platform === "win32" ? ".exe" : "";
+    else if (values.length !== 1) name = "";
+    else {
+      const fixed = /^(['"])(\.exe|)\1\s*(?:#.*)?$/.exec(values[0]);
+      const conditional = /^(['"])(\.exe|)\1\s+if\s+(.+?)\s+else\s+(['"])(\.exe|)\4\s*(?:#.*)?$/.exec(values[0]);
+      let flag = conditional?.[3] || "";
+      if (/^[A-Z]\w*$/.test(flag)) {
+        const assignments = [...source.matchAll(new RegExp(`^${flag}\\s*=\\s*([^\\r\\n]+)`, "gm"))];
+        flag = assignments.length === 1 ? assignments[0][1].trim() : "";
+      }
+      const windows = /^(?:os\.name\s*==\s*(['"])nt\1|sys\.platform\s*==\s*(['"])win32\2)\s*(?:#.*)?$/.test(flag);
+      if (fixed) name += fixed[2];
+      else if (conditional && windows) name += process.platform === "win32" ? conditional[2] : conditional[5];
+      else name = "";
+    }
+  }
+  const helper = source.match(/^def find_executable\(\s*([a-z_]\w*)\s*\):([\s\S]*?)(?=^def |$(?![\s\S]))/m);
+  const directories = [];
+  if (helper) for (const item of helper[2].matchAll(/\b(?:PORT|PORT_DIR|ROOT|BASE|RUNTIME)\s*\/\s*(['"])([^'"\r\n]+)\1\s*\/\s*([a-z_]\w*)/g)) {
+    if (item[3] === helper[1] && !path.isAbsolute(item[2]) && !item[2].split(/[\\/]/).includes("..")) directories.push(item[2]);
+  }
+  return { name, overrideKey, directories: [...new Set(directories)].slice(0, 8) };
+}
+function runtimeMetadata(port, root, env) {
+  const declared = port.runtimeDeclaration;
+  if (!declared) return { processName: "", runtimeExecutable: "" };
+  const override = declared.overrideKey && env[declared.overrideKey];
+  const candidates = override ? [path.resolve(root, override)] : declared.name ? declared.directories.map(dir => path.resolve(root, dir, declared.name)) : [];
+  const executable = candidates.find(file => launcherInstallation.inside(root, file) && launcherInstallation.allowed(file) && regular(file)) || "";
+  return { processName: override ? path.basename(override) : declared.name, runtimeExecutable: executable };
+}
 function runnerNames(source) {
   return [...source.matchAll(/\b(?:PORT_DIR|PORT|RUNTIME|ROOT)\s*\/\s*['"]([a-z0-9_.-]+\.(?:py|sh))['"]/gi)].map((match) => match[1]);
 }
@@ -411,6 +460,7 @@ function resolveLegacy(root, { identity, collection, hints = [], packageOwner })
   }
   return { ...(collectionPort || { port: "generic", launcher: "" }),
     env: prefixes[0] || "", settingsFile, scriptFile: script?.file || "", script: source,
+    runtimeDeclaration: runtimeDeclaration(source),
     identityFiles: [...new Set([...entryFiles(root), ...(compiled?.executables || []).map((file) => path.relative(root, file)), ...[...launchers, ...scripts].map((entry) => path.relative(root, entry.file))])],
     settingsFiles: [...new Set([settingsFile, ...(compiled?.settings || []), ...(compiled?.dependencies || []), ...pendingExternal, ...localPending.map((entry) => entry.file), ...(binding ? [binding.declarationFile, binding.packageSettings].filter(Boolean) : []), ...(chosen?.dataRoot ? [path.join(chosen.dataRoot, "game-folder")] : []), ...["settings.json", "launcher.ini", "launcher.json", "data/launcher.json", "data/settings.json", "user/launcher.json", "user/launcher.ini", "launcher/settings.json"].map((name) => path.join(root, name))])],
     launcherSources: chosen?.bindings || [], logFiles, runtimeOverrides: overrides, nativeLayout, nativeConfigured: !!nativeConfigured, hasRunner: scripts.length > 0,
@@ -423,11 +473,17 @@ function resolveLegacy(root, { identity, collection, hints = [], packageOwner })
 }
 
 function resolve(root, options) {
-  const legacy = options.launcherContext ? null : resolveLegacy(root, options);
+  const contract = require("./recomp-source-contract").read(root, options);
+  if (contract.owned && contract.platform !== "ps4recomp") return null;
+  if (contract.owned && !contract.contexts.length) {
+    throw new Error(contract.errors[0]?.error || "Declared PS4 source is pending configuration");
+  }
+  const legacy = options.launcherContext || contract.owned ? null : resolveLegacy(root, options);
   if (legacy && (legacy.port !== "generic" || legacy.selectedGameRoot)) return legacy;
   const declared = options.launcherContext ? { contexts: [options.launcherContext] } : launcherInstallation.read(root, options);
   const choices = [];
   for (const context of declared.contexts) {
+    if (context.platform && context.platform !== "ps4recomp") continue;
     const originals = launcherInstallation.gameDirectories(context, options).filter(dir => options.identity(dir).ps4_recomp_title_id);
     if (!originals.length) continue;
     const ids = new Set(originals.map(dir => options.identity(dir).ps4_recomp_title_id));
@@ -435,7 +491,10 @@ function resolve(root, options) {
     if (context.paths.data.length > 1 || context.paths.user.length > 1) throw new Error("Multiple declared PS4 data/user directories");
     choices.push({ context, gameRoot: originals[0] });
   }
-  if (!choices.length) return legacy;
+  if (!choices.length) {
+    if (contract.owned) throw new Error("Declared port game identity is missing or not yet configured");
+    return legacy;
+  }
   if (choices.length > 1) {
     const hints = (options.hints || []).filter(hint => samePath(hint.ps4_recomp_install_root, root));
     const selected = hints.length === 1 ? choices.filter(choice => options.identity(choice.gameRoot).ps4_recomp_title_id === hints[0].ps4_recomp_title_id) : [];
@@ -449,9 +508,10 @@ function resolve(root, options) {
     declaredDataRoot: legacy.declaredDataRoot || dataRoot, declaredUserRoot: legacy.declaredUserRoot || userRoot,
     settingsFiles: [...new Set([...(legacy.settingsFiles || []), ...context.files])] };
   return { port: "generic", launcher: "", env: "", script: "", hasRunner: false,
-    settingsFile: context.files[0], settingsFiles: context.files, identityFiles: context.files.filter(file => launcherInstallation.inside(root, file)).map(file => path.relative(root, file)),
+    settingsFile: context.settingsFile || context.files[0], settingsFiles: context.files, identityFiles: context.files.filter(file => launcherInstallation.inside(root, file)).map(file => path.relative(root, file)),
     selectedGameRoot: gameRoot, declaredDataRoot: dataRoot, declaredUserRoot: userRoot,
     recompLauncherExecutable: context.executable, recompLauncherArgs: context.args,
+    ...(context.declared ? { sourceContractContext: context, recompSourceRuntime: context.runtimeExecutable } : {}),
     recompLauncherSelector: launcherInstallation.processSelector(context),
     // An environment-dependent GUI is discovered for progress, not guessed
     // into an incomplete Play command. Existing launch settings are preserved.
@@ -459,4 +519,4 @@ function resolve(root, options) {
     allowRunnerGameDefault: false };
 }
 
-module.exports = { resolve, text, regular, directory, readSettings, runners, launcherSources, gamePath, literalPaths, packageDeclarations };
+module.exports = { resolve, text, regular, directory, readSettings, runners, launcherSources, gamePath, literalPaths, packageDeclarations, runtimeDeclaration, runtimeMetadata };

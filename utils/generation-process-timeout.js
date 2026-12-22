@@ -30,6 +30,10 @@ function watchGenerationProcess(child, timeoutMs, options = {}) {
     timer.unref?.();
   };
   const touch = () => { remainingMs = timeoutMs; arm(); };
+  const restart = (nextTimeoutMs) => {
+    if (finished || error || !Number.isFinite(nextTimeoutMs) || nextTimeoutMs <= 0) return;
+    timeoutMs = nextTimeoutMs; touch();
+  };
   const pause = () => {
     if (finished || paused || error) return;
     if (timer) remainingMs = Math.max(1, remainingMs - (Date.now() - startedAt));
@@ -48,7 +52,7 @@ function watchGenerationProcess(child, timeoutMs, options = {}) {
   touch();
   options.signal?.addEventListener("abort", abort, { once: true });
   if (options.signal?.aborted) abort();
-  return { touch, clear: dispose, pause, resume, get error() { return error; } };
+  return { touch, restart, clear: dispose, pause, resume, get error() { return error; } };
 }
 
 module.exports = { watchGenerationProcess };

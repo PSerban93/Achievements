@@ -165,6 +165,8 @@ function programFile(file, options) {
 }
 function read(root, options = {}) {
   root = path.resolve(root);
+  const declared = require("./recomp-source-contract").read(root, options);
+  if (declared.owned) return declared;
   const result = { contexts: [], errors: [], files: [], collection: false };
   if (!allowed(root, options)) return result;
   const files = [NAME, `usr/bin/${NAME}`, `Contents/Resources/${NAME}`].map(name => path.join(root, name)).filter(file => regular(file, options));

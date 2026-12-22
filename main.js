@@ -438,7 +438,11 @@ const {
 const {
   createOverlayControllerService,
 } = require("./utils/overlay-controller-service");
-const { autoUpdater } = require("electron-updater");
+const updaterModule = require("electron-updater");
+const autoUpdater = process.platform === "linux" && app.isPackaged &&
+  require("./utils/linux-appimage-update").isAppImageEnvironment()
+  ? require("./utils/linux-appimage-update").createLinuxAppImageUpdater({ Base: updaterModule.AppImageUpdater, app })
+  : updaterModule.autoUpdater;
 const { createWindowsUpdateSigning } = require("./utils/windows-update-signing");
 const getConfigInflight = new Map();
 const epicOfficialLoadSyncInflight = new Map();
@@ -2926,6 +2930,9 @@ let appUpdateProgressJob = null;
 let appUpdateCheckTimer = null;
 let appUpdateCheckRequested = false;
 let appUpdateCheckContext = null;
+let appUpdateInstaller = null;
+let appUpdateInstallAfterDownload = "";
+let appUpdateQuitRequested = false;
 const APP_UPDATE_INSTALL_COMPLETE_ARG = "--updated";
 const APP_UPDATE_PENDING_INFO_FILE = "update-info.json";
 const APP_UPDATE_PENDING_BLOCKMAP_FILE = "current.blockmap";
@@ -3403,6 +3410,7 @@ function findSaveBaseFromSelection(selDir, appid) {
 function resolveSaveFilePath(saveBase, appid) {
   return require("./utils/achievement-data").resolveSaveFilePath(saveBase, appid);
 }
+const nemirtingasEpicStats = require("./utils/nemirtingas-epic-stats");
 
 function isRuneUplayConfigMeta(configMeta) {
   return (
@@ -4807,8 +4815,10 @@ function updateAppUpdateProgress(progress = {}, options = {}) {
     scope: "single",
     title: getAppUpdateProgressTitle(),
     itemName: getAppUpdateProgressVersionLabel(options.version),
-    phase: "downloading",
-    detail: buildAppUpdateProgressDetail(progress),
+    phase: Number(progress?.percent) >= 100 ? "updateVerifying" : "downloading",
+    detail: Number(progress?.percent) >= 100
+      ? tUi("main.update.progress.verifying", {}, "Verifying the update…")
+      : buildAppUpdateProgressDetail(progress),
     current: 0,
     total: 0,
     percent: clampGenerationPercent(progress?.percent, 0),
@@ -4821,9 +4831,9 @@ function finishAppUpdateProgress(status, options = {}) {
   const patch = {
     kind: "app-update",
     scope: "single",
-    title: getAppUpdateProgressTitle(),
+    title: options.title || getAppUpdateProgressTitle(),
     itemName: versionLabel,
-    phase: status === "success" ? "completed" : "failed",
+    phase: options.phase || (status === "success" ? "completed" : "failed"),
     detail:
       status === "success"
         ? options.detail || getAppUpdateDownloadedDetail()
@@ -4874,6 +4884,10 @@ function emitAppUpdateEvent(channel, payload = {}) {
   send();
 }
 
+function supportsAutomaticAppUpdate() {
+  return process.platform === "win32" || process.platform === "linux" && autoUpdater.isTransactionalAppImageUpdater === true;
+}
+
 function initializeStartupAppUpdater() {
   if (appUpdateCheckStarted) return;
   appUpdateCheckStarted = true;
@@ -4885,6 +4899,10 @@ function initializeStartupAppUpdater() {
     updateLogger.info("app-update:skip", { reason: "not-packaged" });
     return;
   }
+  if (process.platform === "linux" && !autoUpdater.isTransactionalAppImageUpdater) {
+    updateLogger.info("app-update:skip", { reason: "manual-update-package" });
+    return;
+  }
   const appUpdateConfigPath = getAppUpdateConfigPath();
   if (!fs.existsSync(appUpdateConfigPath)) {
     updateLogger.warn("app-update:skip", {
@@ -4894,12 +4912,23 @@ function initializeStartupAppUpdater() {
     return;
   }
   autoUpdater.autoDownload = false;
+  autoUpdater.logger = updateLogger;
+  if (supportsAutomaticAppUpdate()) {
+    require("electron").autoUpdater.on("before-quit-for-update", () => {
+      appUpdateQuitRequested = true;
+    });
+  }
   // "Later" after update-downloaded must defer installation, not trigger it on
   // the next normal app quit.
   autoUpdater.autoInstallOnAppQuit = false;
   autoUpdater.allowPrerelease = isPrereleaseAppVersion();
+  if (process.platform === "linux" && process.argv.includes("--achievements-appimage-rollback")) {
+    emitAppUpdateEvent("app-update:restored", { version: app.getVersion() });
+  }
   autoUpdater.on("error", async (err) => {
+    if (appUpdateInstaller?.handleError(err)) return;
     appUpdateSigning.invalidate();
+    appUpdateInstallAfterDownload = "";
     if (
       appUpdateCheckContext?.phase === "primary-prerelease" &&
       shouldFallbackPrereleaseUpdateCheckToStable(err, {
@@ -4930,6 +4959,8 @@ function initializeStartupAppUpdater() {
     });
     emitAppUpdateEvent("app-update:available", {
       version: appUpdateKnownVersion,
+      automaticInstall: supportsAutomaticAppUpdate(),
+      platform: process.platform,
       releaseName: normalizeUpdateReleaseName(info),
       releaseNotes: normalizeUpdateReleaseNotes(info),
     });
@@ -4948,16 +4979,28 @@ function initializeStartupAppUpdater() {
     });
   });
   autoUpdater.on("update-downloaded", async (info) => {
+    const verificationJob = ensureAppUpdateProgressJob({ phase: "updateVerifying", percent: 100 });
+    verificationJob?.update?.({ phase: "updateVerifying",
+      detail: tUi("main.update.progress.verifying", {}, "Verifying the update…"), percent: 100 });
     try {
       await appUpdateSigning.validateDownloaded(info);
+      autoUpdater.rememberAppImageUpdate?.(info);
     } catch (err) {
       autoUpdater.emit("error", err);
+      emitAppUpdateEvent("app-update:install-failed", {
+        version: getUpdateVersionLabel(info) || appUpdateKnownVersion,
+        stage: "verifying",
+        error: err?.message || String(err),
+      });
       return;
     }
     appUpdateDownloadRequested = false;
     appUpdateDownloadInFlight = false;
     appUpdateKnownVersion =
       getUpdateVersionLabel(info) || appUpdateKnownVersion;
+    const automaticInstall = supportsAutomaticAppUpdate() &&
+      appUpdateInstallAfterDownload === appUpdateKnownVersion;
+    appUpdateInstallAfterDownload = "";
     updateLogger.info("app-update:downloaded", {
       version: info?.version || null,
     });
@@ -4967,10 +5010,12 @@ function initializeStartupAppUpdater() {
     });
     emitAppUpdateEvent("app-update:downloaded", {
       version: appUpdateKnownVersion,
+      automaticInstall,
     });
     void pruneAppUpdatePendingCache({
       trigger: "update-downloaded",
     });
+    if (automaticInstall) void installDownloadedAppUpdate();
   });
   if (shouldDisableAppUpdateChecks(cachedPreferences)) {
     updateLogger.info("app-update:skip", {
@@ -4983,6 +5028,8 @@ function initializeStartupAppUpdater() {
 
 ipcMain.handle("app:update-download", async () => {
   if (!areAppUpdatesAllowedByBuild()) return { success: false, state: "disabled", error: "Updates are disabled for this testing build. Install test builds manually." };
+  if (process.platform === "linux" && !autoUpdater.isTransactionalAppImageUpdater) return { success: false, state: "manual", error: "This Linux package requires a manual update" };
+  if (appUpdateInstaller?.isActive()) return { success: false, error: "An update is already being installed" };
   if (appUpdateDownloadInFlight) {
     ensureAppUpdateProgressJob({
       version: appUpdateKnownVersion,
@@ -4997,8 +5044,10 @@ ipcMain.handle("app:update-download", async () => {
   }
   appUpdateDownloadRequested = true;
   appUpdateDownloadInFlight = true;
+  appUpdateInstallAfterDownload = supportsAutomaticAppUpdate() ? appUpdateKnownVersion : "";
   appUpdateSigning.invalidate();
   try {
+    await autoUpdater.checkAppImageLocation?.();
     ensureAppUpdateProgressJob({
       version: appUpdateKnownVersion,
       phase: "preparing",
@@ -5009,6 +5058,7 @@ ipcMain.handle("app:update-download", async () => {
     await autoUpdater.downloadUpdate();
     return { success: true, state: "started" };
   } catch (err) {
+    appUpdateInstallAfterDownload = "";
     appUpdateDownloadRequested = false;
     appUpdateDownloadInFlight = false;
     updateLogger.error("app-update:download-failed", {
@@ -5026,31 +5076,105 @@ ipcMain.handle("app:update-download", async () => {
   }
 });
 
-ipcMain.handle("app:update-install", async () => {
-  if (!areAppUpdatesAllowedByBuild()) return { success: false, state: "disabled", error: "Updates are disabled for this testing build. Install test builds manually." };
-  try {
-    await appUpdateSigning.verifyReadyToInstall();
-  } catch (err) {
-    autoUpdater.emit("error", err);
-    return { success: false, error: err?.message || String(err) };
+function showAppUpdateInstallationState(state) {
+  const title = tUi("main.update.progress.installTitle", {}, "Installing Update");
+  if (state.phase === "failed") {
+    void autoUpdater.cancelPreparedAppImageUpdate?.().catch(error => {
+      updateLogger.warn("app-update:appimage-recovery-failed", { error: error?.message || String(error) });
+    });
+    finishAppUpdateProgress("failed", { title, phase: "updateInstallFailed", version: state.version,
+      detail: tUi("main.update.error.installFailed", {}, "The update could not be installed.") });
+    emitAppUpdateEvent("app-update:install-failed", state);
+    if (state.stage === "installing") resumeRecordingAfterAppUpdateFailure();
+    return;
   }
-  updateLogger.info("app-update:install-now", {});
-  isQuitting = true;
-  // electron-updater starts its installer before app.quit(). Finish clips before
-  // handing control to it, using the same bounded drain as an ordinary quit.
+  const key = state.phase === "verifying" ? "verifying" : state.phase === "preparing" ? "saving" : "restarting";
+  const fallback = { verifying: "Verifying the update…", saving: "Finishing recordings and saving your data…", restarting: "Starting the installer…" };
+  const detail = process.platform === "linux" && key === "restarting"
+    ? tUi("main.update.progress.appImageRestarting", {}, "Restarting Achievements…")
+    : tUi(`main.update.progress.${key}`, {}, fallback[key]);
+  const phase = `update${state.phase[0].toUpperCase()}${state.phase.slice(1)}`;
+  const job = ensureAppUpdateProgressJob({ phase, detail, percent: 100 });
+  job?.update?.({ title, phase, detail, percent: 100 });
+}
+
+function resumeRecordingAfterAppUpdateFailure() {
+  if (isQuitting) return;
+  const stoppedReplay = externalReplayController;
+  if (stoppedReplay && !stoppedReplay.accepting) {
+    // stop() closes admission permanently. Retire that instance only after
+    // its accepted jobs settle; the next notification gets a fresh controller.
+    void stoppedReplay.stop().then(() => {
+      if (!isQuitting && externalReplayController === stoppedReplay) externalReplayController = null;
+    }).catch(error => updateLogger.warn("app-update:replay-resume-failed", {
+      error: error?.message || String(error),
+    }));
+  }
+  void syncAchievementRecorderState("app-update-install-failed", cachedPreferences).catch(error => {
+    updateLogger.warn("app-update:recording-resume-failed", { error: error?.message || String(error) });
+  });
+}
+
+async function prepareAppUpdateInstallation() {
+  const { drainAchievementRecorderForQuit } = require("./utils/achievement-recorder-quit");
+  const { withUpdateDeadline } = require("./utils/app-update-installation");
+  updateLogger.info("app-update:preparation:start");
   pendingAchievementRecordQueue.clear("app-update-install");
   pendingExternalReplay.clear("app-update-install");
   pendingExternalReplayNotifications.clear();
   linuxNotificationRecording.clear();
-  await require("./utils/achievement-recorder-quit").drainAchievementRecorderForQuit(
-    getCombinedRecordingDrain(),
-    { reportError: (error) => recordLogger.warn("achievement-recorder:quit-drain-failed", {
+  // Retain the recorder's existing bounded export deadline. Show its waiting
+  // state rather than force-killing a legitimate export during an update.
+  await drainAchievementRecorderForQuit(getCombinedRecordingDrain(), {
+    reportError: error => recordLogger.warn("achievement-recorder:quit-drain-failed", {
       error: error?.message || String(error),
-    }) },
-  );
-  autoUpdater.quitAndInstall();
-  return { success: true };
-});
+    }),
+  });
+  await withUpdateDeadline(async () => {
+    await waitForPlaytimeWrites();
+    flushPlaytimeSessions();
+    achievementCacheMetaStore.flushSync();
+    persistMainWindowState("app-update-install");
+    await dashboardSummaryStore.flush();
+  });
+  updateLogger.info("app-update:preparation:complete");
+}
+
+async function installDownloadedAppUpdate() {
+  if (!areAppUpdatesAllowedByBuild()) return { success: false, state: "disabled", error: "Updates are disabled for this testing build. Install test builds manually." };
+  if (process.platform === "linux" && !autoUpdater.isTransactionalAppImageUpdater) return { success: false, state: "manual", error: "This Linux package requires a manual update" };
+  if (!appUpdateInstaller) {
+    appUpdateInstaller = require("./utils/app-update-installation").createAppUpdateInstaller({
+      updater: autoUpdater,
+      logger: updateLogger,
+      getVersion: () => appUpdateKnownVersion,
+      getQuitting: () => isQuitting,
+      setQuitting: value => { isQuitting = value; },
+      onState: showAppUpdateInstallationState,
+      prepare: prepareAppUpdateInstallation,
+      verify: async () => {
+        if (process.platform === "win32") {
+          const installer = autoUpdater.installerPath;
+          if (!installer || !(await fs.promises.stat(installer)).isFile()) throw new Error("No downloaded update installer is available");
+        }
+        await appUpdateSigning.verifyReadyToInstall();
+        await autoUpdater.prepareAppImageUpdate?.();
+        if (process.platform === "win32") {
+          // Registry data can point at a different/older installation. Update
+          // the running installation explicitly; NSIS keeps /D as its last arg.
+          autoUpdater.installDirectory = path.dirname(process.execPath);
+          updateLogger.info("app-update:installation-directory", {
+            directory: autoUpdater.installDirectory,
+          });
+        }
+      },
+    });
+  }
+  const result = await appUpdateInstaller.install();
+  if (!result.success && result.stage === "preparing") resumeRecordingAfterAppUpdateFailure();
+  return result;
+}
+ipcMain.handle("app:update-install", installDownloadedAppUpdate);
 
 function isNonEmptyString(s) {
   return typeof s === "string" && s.trim().length > 0;
@@ -5162,37 +5286,8 @@ function overlayControllerBindingsCanConflict(
 }
 
 //Achievements Image
-function resolveIconAbsolutePath(configPath, rel) {
-  try {
-    if (!rel) return ICON_PNG_PATH;
-    if (path.isAbsolute(rel)) {
-      try {
-        if (fs.existsSync(rel)) return rel;
-      } catch {}
-    }
-    if (!isNonEmptyString(configPath)) return ICON_PNG_PATH;
-    const base = path.basename(String(rel));
-    const candidates = [];
-
-    candidates.push(path.join(configPath, rel));
-    candidates.push(path.join(configPath, "achievement_images", base));
-    candidates.push(
-      path.join(configPath, "steam_settings", "achievement_images", base),
-    );
-    candidates.push(path.join(configPath, "img", base));
-    candidates.push(path.join(configPath, "steam_settings", "img", base));
-    candidates.push(path.join(configPath, "images", base));
-    candidates.push(path.join(configPath, "steam_settings", "images", base));
-    candidates.push(ICON_PNG_PATH);
-    candidates.push(ICON_PATH);
-
-    for (const p of candidates) {
-      try {
-        if (fs.existsSync(p)) return p;
-      } catch {}
-    }
-  } catch {}
-  return ICON_PNG_PATH;
+function resolveIconAbsolutePath(configPath, rel, options = {}) {
+  return require("./utils/achievement-icon-resolver").resolve(configPath, rel, { ...options, fallback: ICON_PNG_PATH }) || ICON_PNG_PATH;
 }
 
 function waitForFileExists(fp, tries = 50, delay = 80) {
@@ -9729,7 +9824,14 @@ ipcMain.handle("load-preferences", () => {
   return safePrefs;
 });
 
-ipcMain.handle("themes:list", () => getThemeRegistryPayload());
+function getThemeRegistryWithSelection() {
+  const payload = getThemeRegistryPayload();
+  const selected = normalizeAppTheme(readPrefsSafe()?.appTheme);
+  const appTheme = payload.themes.some(theme => theme.id === selected) ? selected : "dracula";
+  if (appTheme !== selected) updatePreferences({ appTheme });
+  return { ...payload, appTheme };
+}
+ipcMain.handle("themes:list", () => getThemeRegistryWithSelection());
 
 ipcMain.handle("themes:save-custom", (_event, draft) => {
   try {
@@ -9747,9 +9849,8 @@ ipcMain.handle("themes:save-custom", (_event, draft) => {
 });
 
 ipcMain.handle("themes:reload", () => {
-  const payload = getThemeRegistryPayload();
-  const prefs = readPrefsSafe();
-  const appTheme = normalizeAppTheme(prefs?.appTheme);
+  const payload = getThemeRegistryWithSelection();
+  const appTheme = payload.appTheme;
   broadcastToAll("tray:theme-changed", {
     appTheme,
     themes: payload.themes,
@@ -9762,6 +9863,73 @@ ipcMain.handle("themes:reload", () => {
     });
   }
   return payload;
+});
+
+const CustomisationAssets = require("./utils/customisation-assets");
+const deletingCustomisationAssets = new Set();
+function getCustomisationAssetTargets() {
+  return CustomisationAssets.listTargets({
+    themes: getThemeRegistryPayload().themes,
+    themesRoot: require("./utils/paths").userThemesFolder,
+    nativeRoots: [...getPresetCategoryRoots(userPresetsFolder, "users"), userPresetsFolder],
+    bundledRoots: [...getPresetCategoryRoots(defaultPresetsFolder, "users"),
+      ...getPresetCategoryRoots(defaultPresetsFolder, "default"), defaultPresetsFolder],
+    san: listSanPresets().map(preset => ({ ...preset, filePath: path.join(getSanPresetsFolder(), preset.fileName) })),
+    sanRoot: getSanPresetsFolder(),
+  });
+}
+ipcMain.handle("customisation:list-deletable", (event) => {
+  if (event.sender !== mainWindow?.webContents) return [];
+  return getCustomisationAssetTargets().map(({ kind, id }) => ({ kind, id }));
+});
+ipcMain.handle("customisation:delete", async (event, request = {}) => {
+  if (event.sender !== mainWindow?.webContents) return { ok: false, code: "NOT_ALLOWED" };
+  const key = `${request.kind}:${request.id}`;
+  if (deletingCustomisationAssets.has(key)) return { ok: false, code: "IN_USE" };
+  deletingCustomisationAssets.add(key);
+  try {
+    const asset = getCustomisationAssetTargets().find(item => item.kind === request.kind && item.id === request.id);
+    if (!asset || !CustomisationAssets.localChild(asset.root, asset.filePath, asset.kind === "native"))
+      return { ok: false, code: "NOT_ALLOWED" };
+    if (asset.kind === "san" && isSanPresetPreviewReferenced(asset.id)) return { ok: false, code: "IN_USE" };
+    if (asset.kind === "native") {
+      const activeWindow = BrowserWindow.getAllWindows().some(win => {
+        try {
+          const file = require("node:url").fileURLToPath(win.webContents.getURL());
+          const relative = path.relative(asset.filePath, file);
+          return relative === "" || relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+        } catch { return false; }
+      });
+      const html = path.join(asset.filePath, "index.html");
+      if (activeWindow || livePresetPreview?.html === html || livePresetPreview?.assetFolders?.has(asset.filePath) ||
+          loadingLivePresetPreviewFiles.has(html) || pendingPlatinumNotification?.preset === asset.id ||
+          earnedNotificationQueue.some(item => item.preset === asset.id || item.presetName === asset.id))
+        return { ok: false, code: "IN_USE" };
+    }
+    const previous = readPrefsSafe();
+    const patch = CustomisationAssets.preferencePatch(previous, asset);
+    // Future notifications must use the fallback before the asynchronous move.
+    if (Object.keys(patch).length) updatePreferences(patch);
+    // Trash supports undo and never recursively follows a user preset's links.
+    try { await shell.trashItem(asset.filePath); }
+    catch (error) {
+      const current = readPrefsSafe(), rollback = {};
+      for (const key of Object.keys(patch)) {
+        if (JSON.stringify(current[key]) === JSON.stringify(patch[key])) rollback[key] = previous[key];
+      }
+      if (Object.keys(rollback).length) updatePreferences(rollback);
+      throw error;
+    }
+    if (asset.kind === "theme") {
+      const payload = getThemeRegistryWithSelection();
+      broadcastToAll("tray:theme-changed", { ...payload, themesFolder: payload.folder });
+    }
+    appLogger.info("customisation:deleted", { kind: asset.kind, id: asset.id });
+    return { ok: true, patch };
+  } catch (error) {
+    appLogger.warn("customisation:delete-failed", { kind: request.kind, error: error?.message || String(error) });
+    return { ok: false, code: "DELETE_FAILED" };
+  } finally { deletingCustomisationAssets.delete(key); }
 });
 
 ipcMain.handle("steam-official:list-accounts", () => {
@@ -12351,6 +12519,9 @@ ipcMain.on("app-navigation:ready", (event) => {
   }
   appNavigationRendererReady = true;
   appLogger.info("app-navigation:renderer-ready");
+  void autoUpdater.acknowledgeAppImageUpdate?.().catch(error => {
+    updateLogger.warn("app-update:appimage-confirmation-failed", { error: error?.message || String(error) });
+  });
   flushPendingAppNavigationRoute();
 });
 
@@ -14139,7 +14310,7 @@ function withPlatinumProjection(handler, snapshot = false) {
   };
 }
 
-function queueConfigPlatinumLookup(configName, { force = false, larpEnriched = false } = {}) {
+function queueConfigPlatinumLookup(configName, { force = false, larpEnriched = false, presentation } = {}) {
   const file = resolveConfigJsonPath(configsDir, configName);
   if (!file) return Promise.resolve({ success: false, code: "config-missing" });
   if (!force && isGeneratedConfigEnrichmentPending(file)) return Promise.resolve({ success: false, skipped: true, code: "generation-enrichment-pending" });
@@ -14152,7 +14323,14 @@ function queueConfigPlatinumLookup(configName, { force = false, larpEnriched = f
     }
   } catch { return Promise.resolve({ success: false, code: "config-read-failed" }); }
   publishEnrichmentStatus("platinum", configName);
-  return PlatinumEnrichment.findForConfig(file, { force, logger: rarityLogger,
+  const reusePresentation = presentation?.sourcePlatform === "ps5" &&
+    presentation.items?.filter(item => /^(p|platinum)$/i.test(String(item.trophyType || ""))).length === 1;
+  const upgradeBundled = presentation?.bundled === true &&
+    PlatinumEnrichment.readMetadata(JSON.parse(fs.readFileSync(file, "utf8")))?.source !== "exophase";
+  return PlatinumEnrichment.findForConfig(file, { force: force || upgradeBundled, logger: rarityLogger,
+    ...(presentation?.bundled ? { downloadIcon: (url, target) => require("./utils/larp-achievements-presentation").copyPlatinumIcon(url, target) } : {}),
+    ...(reusePresentation ? { fetchMetadata: options => options.platform === "ps5" ? Promise.resolve(presentation)
+      : require("./utils/exophase-presentation-client").loadPlatinum(options) } : {}),
     languages: getSchemaLanguagesFromPreferences() }).then(async result => {
     rarityLogger.info("platinum:lookup-result", { configName, success: result.success,
       kind: result.kind, code: result.code, cached: result.cached === true, sourceUrl: result.sourceUrl });
@@ -14174,22 +14352,28 @@ function queueConfigPlatinumLookup(configName, { force = false, larpEnriched = f
 }
 
 const larpConfigEnrichmentJobs = new Map();
+async function completeLarpConfigSchema(configName, { force = false } = {}) {
+  const file = resolveConfigJsonPath(configsDir, configName);
+  if (!file) return { success: false, code: "config-missing" };
+  const enriched = await require("./utils/larp-achievements-enrichment").enqueue(file, {
+    languages: getSchemaLanguagesFromPreferences(), logger: rarityLogger, force,
+    isCancelled: () => !fs.existsSync(file),
+  });
+  if (enriched.updated) {
+    await invalidateDashboardSummaryEntry(configName, "larp-schema-enriched");
+    broadcastToAll("refresh-achievements-table", { configName, skipPlatinumCheck: true });
+    if (selectedConfig === configName && overlayWindow && !overlayWindow.isDestroyed()) overlayWindow.webContents.send("load-overlay-data", configName);
+  }
+  return enriched;
+}
 function queueLarpConfigEnrichment(result) {
   const file = resolveConfigJsonPath(configsDir, result.name);
   if (!file) return;
   if (larpConfigEnrichmentJobs.has(file)) return;
-  const job = require("./utils/larp-achievements-enrichment").enqueue(file, {
-    languages: getSchemaLanguagesFromPreferences(), logger: rarityLogger,
-    isCancelled: () => !fs.existsSync(file),
-  }).then(async enriched => {
-    if (!enriched.success) return;
-    if (enriched.updated) {
-      await invalidateDashboardSummaryEntry(result.name, "larp-schema-enriched");
-      broadcastToAll("refresh-achievements-table", { configName: result.name, skipPlatinumCheck: true });
-      if (selectedConfig === result.name && overlayWindow && !overlayWindow.isDestroyed()) overlayWindow.webContents.send("load-overlay-data", result.name);
-    }
-    await queueConfigPlatinumLookup(result.name, { larpEnriched: true });
-    await queueConfigAchievementGroups(result.name, { generated: true });
+  const job = completeLarpConfigSchema(result.name).then(async enriched => {
+    rarityLogger.info("larp:enrichment:result", { configName: result.name, success: enriched.success, code: enriched.code, cached: enriched.cached });
+    await queueConfigPlatinumLookup(result.name, { larpEnriched: true, presentation: enriched.presentation });
+    if (!enriched.bundled) await queueConfigAchievementGroups(result.name, { generated: true });
   }).catch(error => rarityLogger.warn("larp:enrichment:failed", { configName: result.name, error: error.message }))
     .finally(() => { if (larpConfigEnrichmentJobs.get(file) === job) larpConfigEnrichmentJobs.delete(file); });
   larpConfigEnrichmentJobs.set(file, job);
@@ -14198,7 +14382,7 @@ function queueLarpConfigEnrichment(result) {
 function withPlatinumAfterRarity(handler) {
   return async (event, payload = {}) => {
     const result = await handler(event, payload);
-    if (result?.success) void queueConfigPlatinumLookup(result.configName || (typeof payload === "string" ? payload : payload.configName));
+    if (result?.success && !result.platinumQueued) void queueConfigPlatinumLookup(result.configName || (typeof payload === "string" ? payload : payload.configName));
     return result;
   };
 }
@@ -14208,7 +14392,14 @@ ipcMain.handle("platinum:find-selected-config", async (event, configName) => {
     return { success: false, code: "invalid-sender" };
   }
   if (typeof configName !== "string" || !configName.trim()) return { success: false, code: "config-required" };
-  return queueConfigPlatinumLookup(configName.trim(), { force: true });
+  const name = configName.trim(), file = resolveConfigJsonPath(configsDir, name);
+  try {
+    if (file && require("./utils/larp-achievements").isConfig(JSON.parse(fs.readFileSync(file, "utf8")))) {
+      const enriched = await completeLarpConfigSchema(name);
+      return queueConfigPlatinumLookup(name, { force: true, larpEnriched: true, presentation: enriched.presentation });
+    }
+  } catch (error) { rarityLogger.warn("larp:enrichment:manual-failed", { configName: name, error: error.message }); }
+  return queueConfigPlatinumLookup(name, { force: true });
 });
 
 ipcMain.handle("achievement-groups:read", (_event, configName) => {
@@ -17879,8 +18070,6 @@ function createMainWindow(options = {}) {
   });
 
   const ICON_URL = pathToFileURL(ICON_PNG_PATH).toString();
-  mainWindow.loadFile("index.html", { query: { icon: ICON_URL } });
-  windowLogger.info("create-main-window:load-file", { icon: ICON_URL });
 
   mainWindow.webContents.on("did-start-loading", () => {
     appNavigationRendererReady = false;
@@ -17922,6 +18111,13 @@ function createMainWindow(options = {}) {
       mainWindow.isMaximized(),
     );
   });
+  require("./utils/main-window-navigation").loadMainWindowPage(
+    mainWindow,
+    path.join(__dirname, "index.html"),
+    { query: { icon: ICON_URL } },
+    { logger: windowLogger },
+  );
+  windowLogger.info("create-main-window:load-file", { icon: ICON_URL });
   global.mainWindow = mainWindow;
   const sendDashboardVisibility = () => {
     if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed())
@@ -18564,7 +18760,7 @@ function createNotificationWindow(message) {
       }
       const iconPathToSend =
         message.iconPath ||
-        (message.icon ? path.join(message.config_path, message.icon) : "");
+        (message.icon ? resolveIconAbsolutePath(message.config_path, message.icon) : "");
       if (!isSanNotification) {
         const urls = [iconPathToSend, message.headerPath, message.gameIconPath].filter(Boolean).map(file => {
           try { return /^[a-z][a-z\d+.-]*:\/\//i.test(file) ? file : pathToFileURL(file).href; } catch { return ""; }
@@ -26058,6 +26254,9 @@ function resolveBootSeedCandidatePaths(config) {
       }
     }
     const saveJsonPath = resolveSaveFilePath(saveRoot, appid);
+    if (nemirtingasEpicStats.isConfig(config)) {
+      return addExisting(result, nemirtingasEpicStats.sourcePaths(config));
+    }
     const {
       runeCfg: runeCfgPath,
       tenokeIni: tenokeIniPath,
@@ -27740,8 +27939,8 @@ async function monitorAchievementsFile(filePath) {
         return;
       }
     }
-    if (isKyty) {
-      const sources = kytyTrophy.resolveProgressPaths(configMeta);
+    if (isKyty || nemirtingasEpicStats.isConfig(configMeta)) {
+      const sources = isKyty ? kytyTrophy.resolveProgressPaths(configMeta) : nemirtingasEpicStats.sourcePaths(configMeta);
       processSnapshot(false);
       refreshAchievementsUi();
       achievementsWatcher = () => {
@@ -29040,6 +29239,11 @@ async function applyActiveConfigUpdate(
   else if (isRuneUplayConfigMeta(config)) {
     achievementsFilePath = path.join(saveBase, "achievements.cfg");
   } else if (fs.existsSync(saveJsonPath)) achievementsFilePath = saveJsonPath;
+  else if (nemirtingasEpicStats.isConfig(config) && nemirtingasEpicStats.sourcePaths(config)
+    .some(file => path.basename(file) === "stats.json" && fs.existsSync(file))) {
+    achievementsFilePath = nemirtingasEpicStats.sourcePaths(config)
+      .find(file => path.basename(file) === "stats.json" && fs.existsSync(file));
+  }
   else if (tenokeIniPath) achievementsFilePath = tenokeIniPath;
   else if (onlineFixIniPath) achievementsFilePath = onlineFixIniPath;
   else if (onlineFixStatsPath) achievementsFilePath = onlineFixStatsPath;
@@ -29512,21 +29716,29 @@ ipcMain.handle("config:set-custom-header-path", async (_event, payload = {}) => 
 
 ipcMain.handle("renameAndSaveConfig", async (event, oldName, newConfig) => {
   let progressJob = null;
+  let renameWatchToken = null;
+  let renameCommitted = false;
+  let renameSelection = null;
   try {
     const safeOld = sanitizeConfigName(oldName);
     const safeNew = sanitizeConfigName(newConfig.name);
 
     const oldConfigPath = resolveConfigJsonPath(configsDir, oldName);
     const newConfigPath = path.join(configsDir, `${safeNew}.json`);
+    const configRename = require("./utils/config-rename");
+    configRename.assertAvailable(oldConfigPath, newConfigPath, resolveConfigJsonPath(configsDir, safeNew));
     let prevConfig = null;
+    let originalConfigSource = null;
     let configCreationBeforeRename = 0;
     if (fs.existsSync(oldConfigPath)) {
       try {
         const stat = fs.statSync(oldConfigPath);
         configCreationBeforeRename = stat.birthtimeMs > 0 ? stat.birthtimeMs : stat.mtimeMs;
-        prevConfig = JSON.parse(fs.readFileSync(oldConfigPath, "utf8"));
+        originalConfigSource = fs.readFileSync(oldConfigPath, "utf8");
+        prevConfig = JSON.parse(originalConfigSource);
       } catch {}
     }
+    if (!prevConfig) throw new Error("The original config could not be read.");
 
     const exePath = isNonEmptyString(newConfig.executable)
       ? newConfig.executable
@@ -29688,59 +29900,42 @@ ipcMain.handle("renameAndSaveConfig", async (event, oldName, newConfig) => {
         if (detectedBase) payload.save_path = detectedBase;
       }
     } catch {}
-    if (safeOld !== safeNew && fs.existsSync(oldConfigPath)) {
-      fs.renameSync(oldConfigPath, newConfigPath);
+    const oldFileName = path.basename(oldConfigPath, ".json");
+    if (watchedFoldersApi?.beginConfigRename) {
+      renameWatchToken = await watchedFoldersApi.beginConfigRename({ configName: oldFileName, appid: prevConfig.appid, platform: prevPlatform || "steam" });
     }
-    fs.writeFileSync(newConfigPath, JSON.stringify(payload, null, 2));
-
-    newCachePath = getCachePath(
-      safeNew,
-      nextPlatform,
-      nextPlatform === "kytyps5" ? kytyTrophy.profileOptions(payload) : nextPlatform === "x360recomp" ? x360Recomp.profileOptions(payload) : null,
-    );
-    if (oldCachePath !== newCachePath && fs.existsSync(oldCachePath)) {
-      fs.renameSync(oldCachePath, newCachePath);
+    if (sanitizeConfigName(selectedConfig || "") === safeOld) {
+      renameSelection = { oldName: selectedConfig, newName: safeNew, previousPlatform: selectedPlatform, platform: nextPlatform,
+        preset: selectedPreset, position: selectedPosition, selectionSource: selectedConfigSelectionSource };
+      await monitorAchievementsFile(null);
+      stopEpicOfficialActivePoll("config-rename", { configName: safeOld });
+      stopXboxPcActivePoll("config-rename", { configName: safeOld });
+      stopRetroAchievementsActivePoll("config-rename", { configName: safeOld });
+    }
+    if (prevPlatform === "ps4recomp") {
+      for (const cachePath of new Set([oldCachePath, ...oldScopedCachePaths])) ps4RecompCacheWriter.flush(cachePath);
     }
     const prevCachePlatform = normalizePlatform(integrationPlatform(prevConfig));
     const nextCachePlatform = normalizePlatform(integrationPlatform(payload));
-    if (
-      prevCachePlatform === nextCachePlatform &&
-      (nextCachePlatform === "steam-official" ||
-        nextCachePlatform === "epic-official" ||
-        nextCachePlatform === "shadps4" ||
-        nextCachePlatform === "xlivelessness" || nextCachePlatform === "xlive-steamworks" ||
-        nextCachePlatform === "kytyps5" || nextCachePlatform === "x360recomp")
-    ) {
-      const oldPrefix = `${sanitizeConfigName(safeOld || "")}_${nextCachePlatform}`;
-      const newPrefix = `${sanitizeConfigName(safeNew || "")}_${nextCachePlatform}`;
-      for (const scopedOldPath of oldScopedCachePaths) {
-        if (!scopedOldPath || !fs.existsSync(scopedOldPath)) continue;
-        const baseName = path.basename(scopedOldPath);
-        if (
-          baseName === path.basename(oldCachePath) ||
-          !baseName.startsWith(oldPrefix)
-        ) {
-          continue;
-        }
-        const scopedNewPath = path.join(
-          cacheDir,
-          `${newPrefix}${baseName.slice(oldPrefix.length)}`,
-        );
-        if (scopedOldPath === scopedNewPath) continue;
-        try {
-          fs.renameSync(scopedOldPath, scopedNewPath);
-        } catch (error) {
-          if (nextCachePlatform === "kytyps5" || nextCachePlatform === "x360recomp") {
-            persistenceLogger.error("kytyps5:cache:rename-failed", {
-              oldPath: scopedOldPath,
-              newPath: scopedNewPath,
-              error: error?.message || String(error),
-            });
-            throw error;
+    const renameResult = configRename.commit({ oldPath: oldConfigPath, newPath: newConfigPath, payload, expectedSource: originalConfigSource,
+      getCacheMoves: () => {
+        // The new config is reserved and written before resolving its scoped key.
+        newCachePath = getCachePath(safeNew, nextPlatform,
+          nextPlatform === "kytyps5" ? kytyTrophy.profileOptions(payload) : nextPlatform === "x360recomp" ? x360Recomp.profileOptions(payload) : null);
+        const moves = [{ oldPath: oldCachePath, newPath: newCachePath }];
+        if (prevCachePlatform === nextCachePlatform) {
+          const oldPrefix = `${safeOld}_${nextCachePlatform}`, newPrefix = `${safeNew}_${nextCachePlatform}`;
+          for (const file of oldScopedCachePaths) {
+            const base = path.basename(file);
+            if (file === oldCachePath || !base.toLowerCase().startsWith(oldPrefix.toLowerCase())) continue;
+            moves.push({ oldPath: file, newPath: path.join(cacheDir, newPrefix + base.slice(oldPrefix.length)) });
           }
         }
-      }
-    }
+        return moves;
+      } });
+    renameCommitted = true;
+    for (const warning of renameResult.cleanupWarnings) persistenceLogger.warn("config-rename:old-cache-cleanup-pending", warning);
+    ipcLogger.info("config-rename:committed", { oldName: safeOld, newName: safeNew, platform: nextPlatform });
 
     const managesSchemaPath = isManagedSchemaPath(prevConfig?.config_path);
     if (
@@ -29860,7 +30055,24 @@ ipcMain.handle("renameAndSaveConfig", async (event, oldName, newConfig) => {
       phase: "failed",
       detail: error?.message || "Config update failed",
     });
-    return { success: false, message: tUi("main.message.configRenameFailed") };
+    ipcLogger.warn("config-rename:failed", { oldName, newName: newConfig?.name, code: error.code, error: error.message });
+    return { success: false, message: error.code === "CONFIG_RENAME_CONFLICT"
+      ? tUi("main.message.configRenameNameInUse", { name: newConfig?.name || "" })
+      : tUi("main.message.configRenameFailed") };
+  } finally {
+    if (renameWatchToken) {
+      try { await watchedFoldersApi.endConfigRename(renameWatchToken); }
+      catch (error) { ipcLogger.warn("config-rename:watchers-refresh-failed", { oldName, error: error.message }); }
+    }
+    if (renameSelection && selectedConfig === renameSelection.oldName) {
+      const name = renameCommitted ? renameSelection.newName : renameSelection.oldName;
+      if (renameCommitted && activePlaytimeConfigs.delete(renameSelection.oldName)) activePlaytimeConfigs.add(name);
+      selectedConfig = name;
+      try {
+        await applyActiveConfigUpdate(event, { configName: name, preset: renameSelection.preset, position: renameSelection.position,
+          platform: renameCommitted ? renameSelection.platform : renameSelection.previousPlatform, selectionSource: renameSelection.selectionSource });
+      } catch (error) { ipcLogger.warn("config-rename:active-monitor-refresh-failed", { configName: name, error: error.message }); }
+    }
   }
 });
 
@@ -36117,14 +36329,13 @@ async function autoSelectRunningGameConfig(processes) {
   }
 }
 
-ipcMain.handle("resolve-icon-url", async (_event, configPath, rel) => {
+ipcMain.handle("resolve-icon-url", async (_event, configPath, rel, options = {}) => {
   try {
-    const p = resolveIconAbsolutePath(configPath, rel);
-    if (!p) {
+    const resolved = require("./utils/achievement-icon-resolver").resolveInfo(configPath, rel, { ...options, fallback: ICON_PNG_PATH });
+    if (!resolved) {
       return pathToFileURL(ICON_PATH).toString();
     }
-    await fs.promises.access(p, fs.constants.R_OK);
-    return pathToFileURL(p).toString();
+    return `${pathToFileURL(resolved.path).toString()}?v=${resolved.stamp}`;
   } catch {
     return pathToFileURL(ICON_PATH).toString();
   }
@@ -38697,6 +38908,7 @@ ipcMain.handle(
       platform === "rpcs3" ||
       platform === "shadps4" ||
       platform === "kytyps5" ||
+      require("./utils/larp-achievements").isConfig(config) ||
       supportsPcPortRarity(config);
 
     if (!supportedPlatform) {
@@ -38883,6 +39095,22 @@ ipcMain.handle(
             `Rarity refresh failed: ${err?.message || String(err)}`,
           ),
         };
+      }
+    }
+
+    if (require("./utils/larp-achievements").isConfig(config)) {
+      rarityLogger.info("rarity:manual-refresh:start", { configName: safeName, platform, sourcePlatform: "ps5" });
+      try {
+        const refreshed = await completeLarpConfigSchema(safeName, { force: true });
+        if (!refreshed.success) return { success: false, code: refreshed.code,
+          message: tUi("main.message.rarityRefreshFailedWithError", { error: refreshed.code }, `Rarity refresh failed: ${refreshed.code}`) };
+        void queueConfigPlatinumLookup(safeName, { larpEnriched: true, presentation: refreshed.presentation });
+        return { success: true, configName: safeName, platform, appid: config.appid,
+          fetchedCount: refreshed.fetchedCount, matchedCount: refreshed.matched, platinumQueued: true };
+      } catch (error) {
+        rarityLogger.warn("rarity:manual-refresh:failed", { configName: safeName, platform, error: error.message });
+        return { success: false, code: "fetch-failed", message: tUi("main.message.rarityRefreshFailedWithError",
+          { error: error.message }, `Rarity refresh failed: ${error.message}`) };
       }
     }
 
@@ -40771,7 +40999,8 @@ function configureDeckyBridge(enabled) {
           translate: (key, fallback) => tUi(key, {}, fallback),
           labels: require("./utils/decky-thumbnails").uiLabels(tUi),
           gameIcon: context ? (() => { try { return getDeckyThumbnail(resolveGameBarWidgetGameImagePath(context.config)); } catch { return ""; } })() : "",
-          resolveImage: (achievement, unlocked) => getDeckyThumbnail(resolveIconAbsolutePath(context.schemaRoot, unlocked ? achievement?.icon : achievement?.icon_gray || achievement?.icongray || achievement?.icon)),
+          resolveImage: (achievement, unlocked) => getDeckyThumbnail(resolveIconAbsolutePath(context.schemaRoot, unlocked ? achievement?.icon : achievement?.icon_gray || achievement?.icongray || achievement?.icon,
+            { state: unlocked ? "unlocked" : "locked", icon: achievement?.icon, iconGray: achievement?.icon_gray || achievement?.icongray })),
           playtime: context ? getPlaytimeInfo(configName) : {}, pins: context ? achievementPins.read(configName, context.config).ids : [], rarity });
       },
       pin: async params => {
@@ -41441,6 +41670,14 @@ const deferQuitForAchievementRecorder = require("./utils/achievement-recorder-qu
 
 let playtimeQuitDrainPending = false;
 app.on("before-quit", (event) => {
+  if (appUpdateQuitRequested) {
+    appUpdateQuitRequested = false;
+    if (appUpdateInstaller?.hasFailedHandoff()) {
+      event.preventDefault();
+      updateLogger.warn("app-update:quit-cancelled", { reason: "installer-handoff-failed" });
+      return;
+    }
+  }
   achievementGroupsService.stop();
   require("./utils/exophase-presentation-client").stop();
   if (deferQuitForAchievementRecorder(event)) {

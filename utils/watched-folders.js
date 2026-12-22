@@ -5,6 +5,7 @@ const fsp = require("fs/promises");
 const path = require("path");
 const chokidar = require("chokidar");
 const platformSources = require("./platform-source-contexts");
+const nemirtingasEpicStats = require("./nemirtingas-epic-stats");
 const { createWatchedFileChangeGuard } = require("./watched-file-change-guard");
 const achievementLockRuntime = require("./achievement-lock-runtime");
 const { createLogger } = require("./logger");
@@ -5071,6 +5072,7 @@ module.exports = function makeWatchedFolders({
         config_path: data?.config_path || null,
         game_path: typeof data?.game_path === "string" ? data.game_path : "",
         ...Object.fromEntries(Object.entries(data).filter(([key]) => key.startsWith("ps4_recomp_"))),
+        ...(platform === "ps4recomp" && data.recomp_source_progress ? { recomp_source_progress: data.recomp_source_progress } : {}),
         ...(platform === "ps4recomp" ? { process_name: data.process_name || "" } : {}),
         ...Object.fromEntries(Object.entries(data).filter(([key]) => key.startsWith("ps3_recomp_"))),
         pc_port_game: data.pc_port_game || "",
@@ -5496,6 +5498,7 @@ module.exports = function makeWatchedFolders({
     // Re-read legacy JSON baselines once: older versions could record a schema
     // and a save against the same snapshot. Keep the existing metadata mechanism.
     if (baseName === "achievements.json") return "achievement-json-parser:1";
+    if (baseName === "stats.json") return "nemirtingas-epic-stats:1";
     if (baseName === RUNE_UPLAY_ACHIEVEMENTS_FILE) {
       return "rune-uplay-parser:1";
     }
@@ -5505,13 +5508,16 @@ module.exports = function makeWatchedFolders({
         : "";
   }
 
-  function getRelatedCacheMetaSourcePaths(filePath, candidates = []) {
+  function getRelatedCacheMetaSourcePaths(filePath, candidates = [], meta = null) {
     const sourcePath = String(filePath || "").trim();
     if (!sourcePath) return [];
     const baseName = path.basename(sourcePath).toLowerCase();
     const parentDir = path.dirname(sourcePath);
     const parentName = path.basename(parentDir).toLowerCase();
     const values = [sourcePath];
+    if (nemirtingasEpicStats.isConfig(meta) && ["achievements.json", "stats.json"].includes(baseName)) {
+      values.push(path.join(parentDir, "achievements.json"), path.join(parentDir, "stats.json"));
+    }
     if (
       parentName === "stats" &&
       (baseName === "achievements.ini" || baseName === "stats.ini")
@@ -5808,6 +5814,7 @@ module.exports = function makeWatchedFolders({
     }
 
     out.add(meta.save_path);
+    for (const file of nemirtingasEpicStats.sourcePaths(meta)) out.add(file);
 
     // JSON
     out.add(path.join(meta.save_path, "achievements.json"));
@@ -5903,6 +5910,7 @@ module.exports = function makeWatchedFolders({
   const bootDashDebounce = { t: null, pending: false };
 
   async function evaluateFile(appid, meta, filePath, opts = {}) {
+    if (meta?.__configRenaming) return false;
     const lockRuntime = typeof achievementLockRuntime === "undefined" ? null : achievementLockRuntime;
     const sourceLockRevision = lockRuntime?.revision(filePath) || 0;
     const {
@@ -6011,6 +6019,7 @@ module.exports = function makeWatchedFolders({
         return;
       }
     } else {
+      if (base === "stats.json" && !nemirtingasEpicStats.isStatsFile(meta, filePath)) return;
       if (
         base === "stats.ini" &&
         path.basename(path.dirname(filePath)).toLowerCase() !== "stats"
@@ -6020,6 +6029,7 @@ module.exports = function makeWatchedFolders({
       if (
         ![
           "achievements.json",
+          ...(nemirtingasEpicStats.isStatsFile(meta, filePath) ? ["stats.json"] : []),
           "achievements.ini",
           "stats.ini",
           "stats.bin",
@@ -6037,9 +6047,9 @@ module.exports = function makeWatchedFolders({
     });
     const now = Date.now();
     if (isAddEvent && !bootMode && !initial && !seedOnly &&
-        usesGenericJsonSave(meta) && base === "achievements.json" &&
+        usesGenericJsonSave(meta) && (base === "achievements.json" || nemirtingasEpicStats.isStatsFile(meta, filePath)) &&
         (!meta.save_path || normalizePathForMetaMatch(filePath) ===
-          normalizePathForMetaMatch(resolveSaveFilePath(meta.save_path, meta.appid))) &&
+          normalizePathForMetaMatch(resolveSaveFilePath(meta.save_path, meta.appid)) || nemirtingasEpicStats.isStatsFile(meta, filePath)) &&
         !lastSnapshot.has(makeSnapshotKey(meta, appid, { filePath })) &&
         !pendingCreatedJsonSources.has(debounceKey)) {
       // Remember the add before debounce: a following change can supersede it.
@@ -6084,6 +6094,7 @@ module.exports = function makeWatchedFolders({
         } catch {}
       }
       const entry = {
+        configName: meta.name,
         resolve,
         timer: setTimeout(() => {
           if (evalDebounce.get(debounceKey) === entry) {
@@ -6094,13 +6105,14 @@ module.exports = function makeWatchedFolders({
       };
       evalDebounce.set(debounceKey, entry);
     });
-    if (!shouldEvaluate) return false;
+    if (!shouldEvaluate || meta.__configRenaming) return false;
     if ((isKyty && meta.__kytyClosed) || (isRecomp && meta.__x360RecompClosed)) return false;
     if (isPs3Recomp && meta.__ps3RecompClosed) return false;
     if (isPcPort && (isPs4Recomp ? meta.__ps4RecompClosed || meta.__ps4RecompSourcePending : meta.__pcPortsClosed)) return false;
 
     const cfgPath = path.join(configsDir, `${meta.name}.json`);
     await waitForFileExists(cfgPath);
+    if (meta.__configRenaming) return false;
     if (inspectLocalAchievementSource(meta, filePath).applies) {
       const currentConfig = readJsonSafe(cfgPath);
       if (currentConfig && !acceptLocalProgressSource({ ...meta, ...currentConfig }, filePath, "evaluate-current-config", opts?.event || null)) return false;
@@ -6122,6 +6134,7 @@ module.exports = function makeWatchedFolders({
       loadCacheMetaOnce();
       if (metaKey) {
         fileStat = await readFileStatSafe(filePath);
+        if (meta.__configRenaming) return false;
         if (
           cacheMetaStore.matchesStat(
             metaKey,
@@ -6161,7 +6174,7 @@ module.exports = function makeWatchedFolders({
     if (
       shouldSeed &&
       seedOnly !== true &&
-      (meta.__tenoke || (usesGenericJsonSave(meta) && base === "achievements.json")) &&
+      (meta.__tenoke || (usesGenericJsonSave(meta) && base === "achievements.json") || nemirtingasEpicStats.isStatsFile(meta, filePath)) &&
       (isAddEvent || pendingCreatedJsonSources.has(debounceKey)) &&
       !bootMode
     ) {
@@ -6413,25 +6426,27 @@ module.exports = function makeWatchedFolders({
     }
     const updateMetaFromStat = async () => {
       if (!parseOk || !metaKey) return;
-      for (const sourcePath of getRelatedCacheMetaSourcePaths(filePath)) {
+      for (const sourcePath of getRelatedCacheMetaSourcePaths(filePath, [], meta)) {
         const sourceMetaKey = getCacheMetaKey(meta, appid, sourcePath);
         const sourceStat =
           sourcePath === filePath && fileStat
             ? fileStat
             : await readFileStatSafe(sourcePath);
+        if (meta.__configRenaming) return;
         if (sourceStat) {
           updateCacheMetaEntry(sourceMetaKey, sourceStat, sourcePath);
           if (sourcePath === filePath) fileStat = sourceStat;
         }
       }
     };
-    if (!cur) return false;
+    if (!cur || meta.__configRenaming) return false;
     if (cur === prev) {
       await updateMetaFromStat();
       return retry ? false : "__retry__";
     }
     lastSnapshot.set(snapKey, cur);
     await updateMetaFromStat();
+    if (meta.__configRenaming) return false;
 
     if (lockRuntime && sourceLockRevision !== lockRuntime.revision(filePath)) {
       lastSnapshot.set(snapKey, lockRuntime.rebase(lastSnapshot.get(snapKey), filePath, sourceLockRevision));
@@ -6772,6 +6787,7 @@ module.exports = function makeWatchedFolders({
             parsedGpd,
             resolveGpdPathForMeta,
           );
+          if (meta.__configRenaming) return false;
           if (!ready) continue;
         }
         onEarned({
@@ -7350,6 +7366,10 @@ module.exports = function makeWatchedFolders({
       return;
     }
     const bucket = ensureWatcherBucket(appid);
+    const registerWatcher = (entry) => {
+      entry.meta = meta;
+      bucket.set(meta.name, entry);
+    };
     if (platform === "x360recomp") recompProgressDiscovery.register(meta);
     if (bucket.has(meta.name)) return;
 
@@ -7363,6 +7383,7 @@ module.exports = function makeWatchedFolders({
           if (meta.__ps4RecompClosed || meta.__ps4RecompSourcePending || data?.platform !== "ps4recomp" || data.appid !== meta.appid ||
               !ps4Recomp.samePath(data.ps4_recomp_install_root, meta.ps4_recomp_install_root) ||
               !ps4Recomp.samePath(data.ps4_recomp_user_root, meta.ps4_recomp_user_root) ||
+              (meta.recomp_source_progress && JSON.stringify(data.recomp_source_progress) !== JSON.stringify(meta.recomp_source_progress)) ||
               String(data.ps4_recomp_user_id || "") !== String(meta.ps4_recomp_user_id || "")) return;
           try {
             // One atomic attempt in this turn keeps a concurrent renderer edit
@@ -7408,7 +7429,7 @@ module.exports = function makeWatchedFolders({
         },
         onError: (error) => watcherLogger.warn("ps4recomp:watch:pending", { config: meta.name, error }),
       });
-      bucket.set(meta.name, entry);
+      registerWatcher(entry);
       return;
     }
 
@@ -7434,7 +7455,7 @@ module.exports = function makeWatchedFolders({
         },
         onError: (error) => watcherLogger.warn("ps3recomp:watch:pending", { config: meta.name, error }),
       });
-      bucket.set(meta.name, entry);
+      registerWatcher(entry);
       return;
     }
 
@@ -7459,7 +7480,7 @@ module.exports = function makeWatchedFolders({
         },
         onError: error => watcherLogger.warn("fh2:watch:pending", { config: meta.name, error }),
       });
-      bucket.set(meta.name, entry);
+      registerWatcher(entry);
       return;
     }
 
@@ -7486,18 +7507,20 @@ module.exports = function makeWatchedFolders({
         onError: (error) => watcherLogger.warn("pcports:watch:pending", { config: meta.name, error }),
         onSourceChanged: () => {
           if (meta.pc_port_launcher_root && !meta.__pcPortsClosed) {
-            void scanPcPortRoot(meta.pc_port_launcher_root).catch(error => watcherLogger.warn("larp:context:refresh-failed", { error: error.message }));
+            for (const root of meta.pc_port_discovery_roots || [meta.pc_port_launcher_root]) {
+              void scanPcPortRoot(root).catch(error => watcherLogger.warn("larp:context:refresh-failed", { error: error.message }));
+            }
           }
         },
       });
-      bucket.set(meta.name, entry);
+      registerWatcher(entry);
       return;
     }
 
     if (platform === "x360recomp") {
       if (!x360Recomp.hasConfirmedProgress(meta)) {
         // Discovery owns pending paths; no guessed save watcher is attached.
-        bucket.set(meta.name, { appid, meta, observeSince: Math.floor(Date.now() / 1000),
+        registerWatcher({ appid, meta, observeSince: Math.floor(Date.now() / 1000),
           readyPromise: Promise.resolve(true), close: async () => {} });
         return;
       }
@@ -7531,7 +7554,7 @@ module.exports = function makeWatchedFolders({
         onWatching: (source) => watcherLogger.info("x360recomp:watch:ready", { config: meta.name, appid, ...source }),
         onError: (error) => watcherLogger.warn("x360recomp:watch:pending", { config: meta.name, error }),
       });
-      bucket.set(meta.name, entry);
+      registerWatcher(entry);
       return;
     }
     if (platform === "kytyps5") {
@@ -7668,7 +7691,7 @@ module.exports = function makeWatchedFolders({
         } catch {}
         resolveReady(true);
       });
-      bucket.set(meta.name, { meta, readyPromise, close: async () => {
+      registerWatcher({ meta, readyPromise, close: async () => {
         closed = true;
         meta.__kytyClosed = true;
         resolveReady(false);
@@ -7938,7 +7961,7 @@ module.exports = function makeWatchedFolders({
           );
         },
       };
-      bucket.set(meta.name, compositeWatcher);
+      registerWatcher(compositeWatcher);
       watcherLogger.info(`${source.PLATFORM}:watch-attached`, {
         appid,
         config: meta?.name || null,
@@ -8083,7 +8106,7 @@ module.exports = function makeWatchedFolders({
           });
         },
       });
-      bucket.set(meta.name, adaptiveWatcher);
+      registerWatcher(adaptiveWatcher);
       watcherLogger.info("ff7-achievement-dat:watch-attached", {
         appid,
         config: meta?.name || null,
@@ -8249,7 +8272,7 @@ module.exports = function makeWatchedFolders({
           });
         },
       });
-      bucket.set(meta.name, adaptiveWatcher);
+      registerWatcher(adaptiveWatcher);
       watcherLogger.info("watch-save-local-patch", {
         appid,
         config: meta?.name || null,
@@ -8279,7 +8302,7 @@ module.exports = function makeWatchedFolders({
           }
         },
       };
-      bucket.set(meta.name, entry);
+      registerWatcher(entry);
       const shouldSuppressInitialSeed =
         suppressInitialNotify || bootMode || deferInitialSeed;
       if (shouldSuppressInitialSeed) {
@@ -8318,7 +8341,7 @@ module.exports = function makeWatchedFolders({
       const placeholder = {
         close: async () => {},
       };
-      bucket.set(meta.name, placeholder);
+      registerWatcher(placeholder);
 
       const id = String(appid);
       const candidates = [];
@@ -8557,7 +8580,7 @@ module.exports = function makeWatchedFolders({
           mode: "root-folder-events",
         });
       }
-      bucket.set(meta.name, {
+      registerWatcher({
         close: async () => {},
       });
     } else {
@@ -8848,7 +8871,7 @@ module.exports = function makeWatchedFolders({
           notifyWarn(`save watcher [${appid}] error: ${err.message}`);
         });
 
-      bucket.set(meta.name, watcher);
+      registerWatcher(watcher);
     }
 
     const id = String(appid);
@@ -8856,6 +8879,7 @@ module.exports = function makeWatchedFolders({
     const parentDir = path.dirname(baseDir);
 
     const candidatesRaw = [
+      ...nemirtingasEpicStats.sourcePaths(meta),
       // JSON
       path.join(baseDir, "achievements.json"),
       path.join(baseDir, id, "achievements.json"),
@@ -11013,6 +11037,7 @@ module.exports = function makeWatchedFolders({
           const relatedMetaPaths = getRelatedCacheMetaSourcePaths(
             metaPath,
             orderedCandidates,
+            meta,
           );
           if (relatedMetaPaths.length) {
             const allSourcesUnchanged = relatedMetaPaths.every((sourcePath) => {
@@ -11219,6 +11244,7 @@ module.exports = function makeWatchedFolders({
         for (const sourcePath of getRelatedCacheMetaSourcePaths(
           metaPath,
           orderedCandidates,
+          meta,
         )) {
           const sourceMetaKey = getCacheMetaKey(meta, appid, sourcePath);
           const stat = readFileStatSyncSafe(sourcePath);
@@ -11746,7 +11772,8 @@ module.exports = function makeWatchedFolders({
       for (const meta of metas) for (const file of meta.ps3_recomp_settings_files || []) addPath(file, true);
     } else if (platform === "pcports") {
       if (require("./larp-achievements").isLauncherRoot(rootPath)) {
-        addPath(path.join(rootPath, "AmericasLauncher.exe"), true);
+        for (const name of ["AmericasLauncher.exe", "vodka-launcher.exe", "larp-launcher.exe", "launcher-config.json", "vodka-portable.txt", "lmb.toml", "bin/version.json", "recomplauncher.json"]) addPath(path.join(rootPath, name), true);
+        for (const game of games) for (const file of game.identityFiles || []) addPath(file, true);
       }
       for (const relative of ["Data/Languages", "Mods/Languages", "Data/Achievements"]) {
         directories.add(path.join(rootPath, relative));
@@ -11947,6 +11974,12 @@ module.exports = function makeWatchedFolders({
         }
         const names = new Set(recompDiscovery.filesAt(directory).filter((entry) => entry.isFile()).map((entry) => entry.name.toLowerCase()));
         if (names.has("xlive.dll") && [...names].some((name) => name.endsWith(".exe.cfg"))) return null;
+        const sourceContract = require("./recomp-source-contract").read(directory, { isBlocked: isPathBlocked });
+        if (sourceContract.owned && !sourceContract.contexts.length) {
+          const entry = { platform: sourceContract.platform || "recomp-source", root: directory, declaredSource: true,
+            discovery: { games: [], errors: sourceContract.errors, truncated: false } };
+          entries.push(entry); return entry;
+        }
         // EVAC contains independent Xbox and PS4 games. Keep one collection
         // discovery boundary, without assigning all of its children to PS4.
         if (recompDiscovery.isEvacRoot(directory, { isBlocked: isPathBlocked })) {
@@ -11987,7 +12020,10 @@ module.exports = function makeWatchedFolders({
         }
         if (require("./larp-achievements").isLauncherRoot(directory)) {
           const discovery = { games: [], errors: [], roots: [directory], truncated: false };
-          try { const game = pcPorts.detectGame(directory, { isBlocked: isPathBlocked }); if (game) discovery.games.push(game); }
+          try {
+            const found = require("./larp-achievements").discoverGames(directory, { isBlocked: isPathBlocked });
+            discovery.games.push(...found.games); discovery.errors.push(...found.errors);
+          }
           catch (error) { discovery.errors.push({ root: directory, code: String(error.code || "").startsWith("LARP_") ? error.code : "LARP_SETUP_PENDING", error: error.message }); }
           const entry = { platform: "pcports", root: directory, discovery };
           entries.push(entry); return entry;
@@ -12017,6 +12053,10 @@ module.exports = function makeWatchedFolders({
         for (const root of new Set(games.map((game) => game.installRoot))) {
           entries.push({ platform: "x360recomp", root,
             discovery: { ...discovery, games: games.filter((game) => x360Recomp.samePath(game.installRoot, root)) } });
+        }
+        if (sourceContract.owned && !entries.some(entry => isPathInsideRoot(entry.root, directory))) {
+          entries.push({ platform: sourceContract.platform, root: directory, declaredSource: true,
+            discovery: { games: [], errors: [{ root: directory, error: "Declared port source is waiting for a supported native identity" }], truncated: false } });
         }
         return entries.find((entry) => isPathInsideRoot(entry.root, directory)) || null;
       })().catch((error) => {
@@ -13835,7 +13875,7 @@ module.exports = function makeWatchedFolders({
       try {
         for (const [index, game] of tasks.entries()) {
           const existing = getConfigMetas(game.appid).find((meta) => meta.platform === "pcports" &&
-            (pcPorts.samePath(pcPorts.progressPath(meta), game.progressFile) || pcPorts.samePath(meta.pc_port_install_root, game.installRoot)));
+            (pcPorts.samePath(pcPorts.progressPath(meta), game.progressFile) || game.provider !== "larp-achievements" && pcPorts.samePath(meta.pc_port_install_root, game.installRoot)));
           if (existing && !pcPorts.samePath(existing.pc_port_install_root, game.installRoot) &&
               fs.existsSync(existing.pc_port_install_root) && configMetaHasValidSchema(existing) &&
               pcPorts.samePath(pcPorts.progressPath(existing), game.progressFile)) {
@@ -13846,7 +13886,8 @@ module.exports = function makeWatchedFolders({
             progress.settleTask(game, index, { reason: "config-deleting" }); continue;
           }
           try {
-            const fingerprint = pcPorts.fingerprint(game), identity = normalizePrefPath(game.installRoot);
+            const fingerprint = pcPorts.fingerprint(game), identity = game.provider === "larp-achievements"
+              ? `larp:${normalizePrefPath(game.progressFile)}` : normalizePrefPath(game.installRoot);
             if (!rescanInProgress.value && existing && pcPortFingerprints.get(identity) === fingerprint && configMetaHasValidSchema(existing)) {
               attachWatcherForMeta(existing, { suppressInitialNotify: true });
               progress.settleTask(game, index, { reason: "unchanged" }); continue;
@@ -14004,6 +14045,11 @@ module.exports = function makeWatchedFolders({
       await scanRecompRoot(rootPath, opts);
       if ([...recompSourceRoots].some((source) => source === normalizePrefPath(rootPath))) return { handled: true, platform: "x360recomp" };
       if (launcherCollection && [ps3RecompRoots, ps4RecompRoots, pcPortRoots].some(roots => roots.has(normalizePrefPath(rootPath)))) return { handled: true, platform: "native-collection" };
+      const sourceContract = require("./recomp-source-contract").read(rootPath, { isBlocked: isPathBlocked });
+      if (sourceContract.owned) {
+        watcherLogger.warn("recomp:source:pending", { root: rootPath, platform: sourceContract.platform, errors: sourceContract.errors });
+        return { handled: true, platform: sourceContract.platform || "recomp-source", pending: true };
+      }
     }
     const scanStartedAt = Date.now();
     const scanTelemetry = {
@@ -14141,6 +14187,7 @@ module.exports = function makeWatchedFolders({
         if (!candidate) return true;
         if (isNormalizedPathBlocked(candidate, blockedFolders)) return true;
         if (recompProgressDiscovery.ownsFile(candidate) || recompProgressDiscovery.ownsDirectory(candidate)) return true;
+        if ((localPatchState.dedicatedGameDiscoveries || []).some(entry => entry.declaredSource && isPathInsideRoot(entry.root, candidate))) return true;
         if ([...fh2Roots, ...ps3RecompRoots, ...ps4RecompRoots, ...pcPortRoots, ...recompSourceRoots].some((source) => isPathInsideRoot(source, candidate))) return true;
         if (
           scanScopeRoot &&
@@ -16340,6 +16387,11 @@ module.exports = function makeWatchedFolders({
       gogTargetEvidence,
       opts.dedicatedInstallation,
     );
+    const larpSettingsStates = require("./larp-achievements").isLauncherRoot(root)
+      ? new Map(["lmb.toml", "launcher-config.json"].map(name => {
+          const file = path.join(root, name);
+          return [normalizePrefPath(file), JSON.stringify(require("./larp-launcher-contexts").identityFileState(file))];
+        })) : new Map();
     const rootWatchDepth = discoveryWatchPolicy.depth;
     const watchStartedAt = Date.now();
     let rootWatcherReady = false;
@@ -16997,6 +17049,7 @@ module.exports = function makeWatchedFolders({
         const base = path.basename(filePath).toLowerCase();
         const runeUplayEvent = parseRuneUplayFileEvent(root, filePath);
         if (resolveRuneUplayRootInfo(root) && !runeUplayEvent) return;
+        const isNemirtingasStats = base === "stats.json" && resolveNemirtingasBaseInfo(filePath)?.platform === "epic";
         const isGpd = base.endsWith(".gpd");
         const isTropusr = base === "tropusr.dat";
         const isTropconf = base === "tropconf.sfm";
@@ -17009,6 +17062,7 @@ module.exports = function makeWatchedFolders({
           !isSteamSchemaBin &&
           !isSteamUserBin &&
           !runeUplayEvent &&
+          !isNemirtingasStats &&
           !(
             base === "stats.ini" &&
             path.basename(path.dirname(filePath)).toLowerCase() === "stats"
@@ -17279,6 +17333,7 @@ module.exports = function makeWatchedFolders({
         const base = path.basename(filePath).toLowerCase();
         const runeUplayEvent = parseRuneUplayFileEvent(root, filePath);
         if (resolveRuneUplayRootInfo(root) && !runeUplayEvent) return;
+        const isNemirtingasStats = base === "stats.json" && resolveNemirtingasBaseInfo(filePath)?.platform === "epic";
         const isGpd = base.endsWith(".gpd");
         const isTropusr = base === "tropusr.dat";
         const isTropconf = base === "tropconf.sfm";
@@ -17291,6 +17346,7 @@ module.exports = function makeWatchedFolders({
           !isSteamSchemaBin &&
           !isSteamUserBin &&
           !runeUplayEvent &&
+          !isNemirtingasStats &&
           !(
             base === "stats.ini" &&
             path.basename(path.dirname(filePath)).toLowerCase() === "stats"
@@ -17776,6 +17832,19 @@ module.exports = function makeWatchedFolders({
         notifyWarn(`Watcher error "${root}": ${err.message}`);
       });
     state.watcher.on("all", (event, file) => {
+      const larpSetting = normalizePrefPath(file);
+      if (!state.stopped && larpSettingsStates.has(larpSetting) && ["add", "change", "unlink"].includes(event)) {
+        const next = JSON.stringify(require("./larp-launcher-contexts").identityFileState(file));
+        const changed = next !== larpSettingsStates.get(larpSetting);
+        larpSettingsStates.set(larpSetting, next);
+        if (!changed) return;
+        // Attached Larp source watchers already handle relevant settings changes.
+        // A launcher without a config yet still needs its first game selection.
+        const attached = [...appidSaveWatchers.values()].some(bucket => [...bucket.values()].some(entry =>
+          [entry.meta?.pc_port_launcher_root, ...(entry.meta?.pc_port_discovery_roots || [])].some(source => source && normalizePrefPath(source) === normalizePrefPath(root))));
+        if (changed && !attached) schedule({ scanReason: "watch:larp-settings", triggerFile: file, triggerEvent: event });
+        return;
+      }
       if (!state.stopped && discoveryWatchPolicy.dedicatedInstallation &&
           ["unlink", "unlinkDir"].includes(event) &&
           [...discoveryWatchPolicy.signaturePaths].some((signature) =>
@@ -17786,6 +17855,10 @@ module.exports = function makeWatchedFolders({
           event === "add" && /^User_[a-f0-9]{1,80}\.ini$/i.test(path.basename(file)))) schedule();
       const ps4InstallCandidate = ps4Recomp.discoveryRootForFile(file, { watchRoot: root });
       if (!state.stopped && ["add", "change"].includes(event) && ps4InstallCandidate) {
+        const alreadyObserved = Array.from(appidSaveWatchers.values()).some(bucket => Array.from(bucket.values()).some(entry =>
+          entry.meta?.recomp_source_progress && !entry.meta.__ps4RecompClosed &&
+          (entry.meta.ps4_recomp_settings_files || []).some(target => ps4Recomp.samePath(target, file))));
+        if (alreadyObserved) return; // The existing source watcher owns settings changes and ignores graphics-only writes.
         const candidate = ps4InstallCandidate;
         void scanPs4RecompRoot(root, { ps4NewInstall: candidate }).catch((error) => watcherLogger.warn("ps4recomp:discovery:event-failed", { error: error.message }));
       }
@@ -19222,7 +19295,7 @@ module.exports = function makeWatchedFolders({
       suppressInitialNotify,
     });
     await indexExistingConfigsSync();
-    await rebuildSaveWatchers({ suppressInitialNotify });
+    await rebuildSaveWatchers({ suppressInitialNotify, waitForReady: options.waitForReady === true });
     watcherLogger.info("refresh-config-state:complete", {
       saveWatcherBuckets: appidSaveWatchers.size,
       folderWatchers: folderWatchers.size,
@@ -19249,6 +19322,47 @@ module.exports = function makeWatchedFolders({
         manualLockSourceVersions.set(`${snapKey}\0${file}`, achievementLockRuntime.revision(file));
       }
     }
+  }
+
+  async function beginConfigRename({ configName, appid, platform }) {
+    const token = await configDeletionGuard.begin(appid, { configName, platform, timeoutMs: 60000 });
+    const candidates = new Set([...configIndex.values()].flat());
+    for (const bucket of appidSaveWatchers.values()) {
+      const meta = bucket.get(configName)?.meta;
+      if (meta) candidates.add(meta);
+    }
+    const metas = [...candidates].filter(meta => meta.name === configName);
+    try {
+      for (const meta of metas) meta.__configRenaming = true;
+      pendingAutoSelect.delete(configName);
+      const timer = autoSelectTimers.get(configName);
+      if (timer) { clearTimeout(timer); autoSelectTimers.delete(configName); }
+      for (const [key, entry] of evalDebounce) {
+        if (entry.configName !== configName) continue;
+        clearTimeout(entry.timer);
+        entry.resolve(false);
+        evalDebounce.delete(key);
+      }
+      deferredSeedByConfig.delete(configName);
+      deferredSeedPendingConfigs.delete(configName);
+      const closed = await closeSaveWatchersForConfigDeletion(appid, configName, platform);
+      watcherLogger.info("config-rename:watchers-paused", { config: configName, appid, platform, closed });
+      return { guard: token, metas, configName };
+    } catch (error) {
+      for (const meta of metas) delete meta.__configRenaming;
+      await configDeletionGuard.end(token, { settleMs: 0 });
+      await refreshConfigState({ suppressInitialNotify: true, waitForReady: true });
+      throw error;
+    }
+  }
+
+  async function endConfigRename(token) {
+    if (!token) return;
+    // Closed watchers keep their old metadata invalidated. Reindexing creates
+    // fresh metadata for the renamed config (or the original after rollback).
+    await configDeletionGuard.end(token.guard, { settleMs: 0 });
+    await refreshConfigState({ suppressInitialNotify: true, waitForReady: true });
+    watcherLogger.info("config-rename:watchers-resumed", { previousConfig: token.configName });
   }
 
   async function stopRecompConfig(configName, platform = "x360recomp") {
@@ -19433,6 +19547,8 @@ module.exports = function makeWatchedFolders({
     resetPlatinumState,
     rebuildKnownAppIds,
     refreshConfigState,
+    beginConfigRename,
+    endConfigRename,
     stopRecompConfig,
     refreshRecompConfig,
     refreshXLiveLessNessConfig,

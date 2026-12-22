@@ -84,7 +84,8 @@ function detectGame(root, options = {}) {
     if (options.skipRecompLauncher) return null;
     const launcher = require("./recomp-launcher-installation"), found = [];
     for (const context of launcher.read(root, options).contexts) {
-      const candidates = [path.dirname(context.executable), ...launcher.gameDirectories(context, options), ...context.paths.data];
+      if (context.platform && context.platform !== "pcports") continue;
+      const candidates = [...(context.executable ? [path.dirname(context.executable)] : []), ...launcher.gameDirectories(context, options), ...context.paths.data];
       for (const directory of candidates) {
         if (launcher.same(directory, root) || !launcher.allowed(directory, options) || !fs.existsSync(directory) || !fs.statSync(directory).isDirectory()) continue;
         const game = detectGame(directory, { ...options, skipRecompLauncher: true });
@@ -113,7 +114,11 @@ async function discoverGames(root, options = {}) {
     if (options.isBlocked?.(directory)) continue;
     try {
       if (fs.lstatSync(directory).isSymbolicLink()) continue;
-      if (require("./larp-achievements").isLauncherRoot(directory)) roots.push(directory);
+      if (require("./larp-achievements").isLauncherRoot(directory)) {
+        roots.push(directory);
+        const found = require("./larp-achievements").discoverGames(directory, options);
+        games.push(...found.games); errors.push(...found.errors); continue;
+      }
       const game = detectGame(directory, options);
       if (game) { games.push(game); continue; }
       if (depth >= 3) continue;

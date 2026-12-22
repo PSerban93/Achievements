@@ -92,12 +92,13 @@ window.DashboardPresentation = {
     const description = make("p", "hint dashboard-layout-description");
     const options = make("div", "dashboard-presentation-options"); options.hidden = true;
     const controls = new Map(), ranges = new Map(), drafts = new Set();
-    for (const [key, title, min, max, step] of [["cardWidth", "Card width", 120, 320, 1], ["spacing", "Card spacing", 8, 40, 1],
+    for (const [key, title, min, max, step] of [["cardWidth", "Card width", 120, 520, 1], ["landscapeWidth", "Landscape card width (0 = Auto)", 0, 800, 1],
+      ["cardHeight", "Card height (0 = Auto)", 0, 700, 1], ["cardScale", "Card size (%)", 50, 150, 1], ["detailsScale", "Details size (%)", 70, 140, 1], ["spacing", "Card spacing", 8, 40, 1],
       ["detailsTop", "Details vertical position", 0, 100, 1], ["backgroundOpacity", "Background intensity (%)", 20, 100, 1], ["selectedScale", "Selected card size (%)", 100, 112, 1]]) {
       const row = make("div", "dashboard-setting-slider"); const control = make("input"); control.type = "number";
       control.id = "settings-dashboardPresentation-" + key; control.min = min; control.max = max; control.step = step;
       const caption = make("label"); caption.id = control.id + "Label"; caption.htmlFor = control.id; caption.append(label(key, title));
-      if (["cardWidth", "spacing"].includes(key)) caption.append(document.createTextNode(" (px)"));
+      if (["cardWidth", "landscapeWidth", "cardHeight", "spacing"].includes(key)) caption.append(document.createTextNode(" (px)"));
       if (key === "detailsTop") caption.append(document.createTextNode(" (%)"));
       const range = make("input"); range.type = "range"; range.id = control.id + "Range"; range.min = min; range.max = max; range.step = step;
       if (key === "detailsTop") for (const target of [caption, control, range]) { target.dataset.i18nTitle = "dashboard.layout.detailsPositionHelp"; target.title = text("dashboard.layout.detailsPositionHelp", "Move the game details vertically. Lower values move them up; higher values move them down."); }
@@ -122,8 +123,8 @@ window.DashboardPresentation = {
       reset.addEventListener("click", () => { if (current === "classic") return; for (const key of keys) drafts.delete(key); patchOptions(Object.fromEntries(keys.map(key => [key, spec.presentationDefaults[current][key]]))); });
       return reset;
     }
-    options.append(resetButton("settings-dashboardPresentationReset", "resetCards", "Reset PS5 cards", ["cardWidth", "spacing", "selectedScale"]),
-      resetButton("settings-dashboardPresentationDetailsReset", "resetDetails", "Reset details and background", ["detailsTop", "backgroundOpacity"]),
+    options.append(resetButton("settings-dashboardPresentationReset", "resetCards", "Reset PS5 cards", ["cardWidth", "landscapeWidth", "cardHeight", "cardScale", "spacing", "selectedScale"]),
+      resetButton("settings-dashboardPresentationDetailsReset", "resetDetails", "Reset details and background", ["detailsTop", "detailsScale", "backgroundOpacity"]),
       resetButton("settings-dashboardPresentationEffectsReset", "resetEffects", "Reset layout transitions", ["animations"]));
     group.append(illustration, description, options); settings.append(group);
     let current = "classic", preferences = spec.normalize(), signature = "", restoreFrame = 0, selectedName = "", libraryMode = false, libraryActive = false, railScrollLeft = 0, railScrollTop = 0;
@@ -278,6 +279,10 @@ window.DashboardPresentation = {
           else if (!drafts.has(key)) { control.value = String(values[key]); if (ranges.has(key)) ranges.get(key).value = String(values[key]); }
         }
         panel.style.setProperty("--console-card-width", values.cardWidth + "px"); panel.style.setProperty("--console-card-gap", values.spacing + "px");
+        panel.style.setProperty("--console-landscape-width", String(values.landscapeWidth));
+        panel.style.setProperty("--console-card-scale", String(values.cardScale / 100));
+        panel.style.setProperty("--console-card-height", String(values.cardHeight));
+        panel.style.setProperty("--console-details-scale", String(values.detailsScale / 100));
         if (!drafts.has("detailsTop")) panel.style.setProperty("--console-details-position", String(values.detailsTop));
         panel.style.setProperty("--console-background-opacity", String(values.backgroundOpacity / 100));
         panel.style.setProperty("--console-selected-scale", String(values.selectedScale / 100));

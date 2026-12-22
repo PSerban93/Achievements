@@ -1,5 +1,7 @@
 const path = require("path");
 const fs = require("fs");
+const crypto = require("crypto");
+const { writeJsonAtomic } = require("./atomic-json-store");
 
 const {
   launchBrowserSafe: launchPlaywrightBrowser,
@@ -100,17 +102,34 @@ async function updateTopOwnersIds(options = {}) {
     throw new Error(`Not enough Steam IDs found (${steamIds.length})`);
   }
 
-  fs.mkdirSync(path.dirname(outputPath), { recursive: true });
-  fs.writeFileSync(outputPath, `${steamIds.join("\n")}\n`, "utf8");
+  await fs.promises.mkdir(path.dirname(outputPath), { recursive: true });
+  let existing = "";
+  try { existing = await fs.promises.readFile(outputPath, "utf8"); } catch (error) { if (error.code !== "ENOENT") throw error; }
+  const retained = existing.split(/\r?\n/).map(value => value.trim()).filter(value => /^\d{17}$/.test(value));
+  const merged = [...new Set([...retained, ...steamIds])];
+  const temporary = `${outputPath}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+  try {
+    await fs.promises.writeFile(temporary, `${merged.join("\n")}\n`, "utf8");
+    for (let attempt = 0; ; attempt++) {
+      try { await fs.promises.rename(temporary, outputPath); break; }
+      catch (error) {
+        if (attempt >= 3 || !["EPERM", "EACCES", "EBUSY"].includes(error.code)) throw error;
+        await new Promise(resolve => setTimeout(resolve, 80 * (attempt + 1)));
+      }
+    }
+  } finally { await fs.promises.rm(temporary, { force: true }).catch(() => {}); }
+  await writeJsonAtomic(path.join(path.dirname(outputPath), ".top-owners-refresh.json"), { updatedAt: Date.now() });
 
   logger.info("schema-parse:top-owners:update:success", {
     outputPath,
-    count: steamIds.length,
+    count: merged.length,
+    fetchedCount: steamIds.length,
   });
 
   return {
     outputPath,
-    count: steamIds.length,
+    count: merged.length,
+    fetchedCount: steamIds.length,
   };
 }
 

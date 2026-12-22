@@ -16,6 +16,9 @@
   const numbers = [
     ["dashboardPortraitCardWidth", "portraitWidth", "Portrait card width", 160, 140, 360, 10, "px"],
     ["dashboardLandscapeCardWidth", "landscapeWidth", "Landscape card width", 300, 220, 520, 10, "px"],
+    ["dashboardPortraitCardHeight", "portraitHeight", "Portrait card height (0 = Auto)", 0, 0, 900, 10, "px"],
+    ["dashboardLandscapeCardHeight", "landscapeHeight", "Landscape card height (0 = Auto)", 0, 0, 700, 10, "px"],
+    ["dashboardCardScale", "cardScale", "Card size", 100, 50, 150, 5, "%"],
     ["dashboardMinCardsPerRow", "minCardsPerRow", "Minimum cards per row", 1, 1, 24, 1, ""],
     ["dashboardMaxCardsPerRow", "maxCardsPerRow", "Maximum cards per row (0 = Auto)", 0, 0, 24, 1, ""],
     ["dashboardCardSpacing", "spacing", "Column spacing", 16, 8, 40, 1, "px"],
@@ -29,8 +32,8 @@
   ];
   const presentationLayouts = ["classic", "ps5-home", "ps5-cinematic"];
   const presentationDefaults = Object.freeze({
-    "ps5-home": Object.freeze({ cardWidth: 154, spacing: 18, detailsTop: 5, detailsTopUnit: "percent", backgroundOpacity: 70, selectedScale: 106, animations: true }),
-    "ps5-cinematic": Object.freeze({ cardWidth: 170, spacing: 22, detailsTop: 8, detailsTopUnit: "percent", backgroundOpacity: 80, selectedScale: 106, animations: true }),
+    "ps5-home": Object.freeze({ cardWidth: 154, landscapeWidth: 0, cardHeight: 0, cardScale: 100, detailsScale: 100, spacing: 18, detailsTop: 5, detailsTopUnit: "percent", backgroundOpacity: 70, selectedScale: 106, animations: true }),
+    "ps5-cinematic": Object.freeze({ cardWidth: 170, landscapeWidth: 0, cardHeight: 0, cardScale: 100, detailsScale: 100, spacing: 22, detailsTop: 8, detailsTopUnit: "percent", backgroundOpacity: 80, selectedScale: 106, animations: true }),
   });
   const defaults = Object.freeze({ ...Object.fromEntries([...flags, ...numbers, ...sectionNumbers].map(([key, , , value]) => [key, value])), dashboardGameLimit: 0, dashboardCollapsedSections: [], dashboardPreviewSize: {}, dashboardPS5CardLayout: "portrait", dashboardPS5Cards: true, dashboardSeparateLibraryCardLayout: false, dashboardLibraryCardLayout: null, dashboardPresentationLayout: "classic", dashboardPS5Position: "home", dashboardPresentationOptions: presentationDefaults });
   function normalizeCardLayouts(prefs = {}) {
@@ -64,7 +67,8 @@
       const detailsTop = typeof source.detailsTop === "number" && Number.isFinite(source.detailsTop)
         ? source.detailsTopUnit === "percent" ? number("detailsTop", 0, 100) : Math.round(Math.max(0, Math.min(600, source.detailsTop)) / 6)
         : fallback.detailsTop;
-      result[layout] = { cardWidth: number("cardWidth", 120, 320), spacing: number("spacing", 8, 40),
+      result[layout] = { cardWidth: number("cardWidth", 120, 520), landscapeWidth: number("landscapeWidth", 0, 800),
+        cardHeight: number("cardHeight", 0, 700), cardScale: number("cardScale", 50, 150), detailsScale: number("detailsScale", 70, 140), spacing: number("spacing", 8, 40),
         detailsTop, detailsTopUnit: "percent", backgroundOpacity: number("backgroundOpacity", 20, 100),
         selectedScale: number("selectedScale", 100, 112),
         animations: typeof source.animations === "boolean" ? source.animations : fallback.animations };

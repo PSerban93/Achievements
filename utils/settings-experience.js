@@ -165,6 +165,9 @@
     profileInfo.textContent = values.join(" · ");
   }
   function selectProfile(id, { open = true } = {}) {
+    if (id === "settings-mainNotificationControls" && byId("settings-enableTrophyModeCheckbox")?.checked) {
+      id = "settings-rareNotificationControls";
+    }
     const selected = profiles.find(profile => profile.id === id && available(profile));
     if (!selected) return;
     profileSelect.value = selected.id;
@@ -172,8 +175,18 @@
     if (open) selected.open = true;
     state.profile = selected.id; persist(); refreshProfileInfo();
   }
+  function refreshNotificationProfiles() {
+    const trophyMode = byId("settings-enableTrophyModeCheckbox")?.checked === true;
+    const mainOption = [...profileSelect.options].find(option => option.value === "settings-mainNotificationControls");
+    if (mainOption) mainOption.disabled = trophyMode;
+    if (trophyMode && profileSelect.value === "settings-mainNotificationControls") {
+      selectProfile("settings-rareNotificationControls");
+    }
+  }
   profileSelect.addEventListener("change", () => selectProfile(profileSelect.value));
   selectProfile(profiles.some(profile => profile.id === state.profile) ? state.profile : profiles[0]?.id);
+  refreshNotificationProfiles();
+  byId("settings-enableTrophyModeCheckbox")?.addEventListener("change", refreshNotificationProfiles);
   byId("notificationTab").addEventListener("change", refreshProfileInfo);
   byId("notificationTab").addEventListener("input", refreshProfileInfo);
 
@@ -366,7 +379,7 @@
         if (toolsMenu.contains(tab) && !expanded) toolsMenu.open = false;
         window.settingsEnterTabsMode?.();
       } else restoreScroll(activePanel());
-      refreshProfileInfo();
+      refreshNotificationProfiles(); refreshProfileInfo();
     } else if (!isOpen && wasOpen) { captureSections(); clearSearch(); persist(); }
     wasOpen = isOpen;
   });
@@ -376,6 +389,6 @@
     clearTimeout(persistTimer); try { localStorage.setItem(storageKey, JSON.stringify(state)); } catch {}
     visibility.disconnect(); clearTimeout(searchTimer); clearTimeout(highlightTimer); clearTimeout(savedTimer);
   }, { once: true });
-  window.SettingsExperience = { search, clearSearch, selectProfile, sidebarTarget, sidebarVisible, searchPanel: () => searchActive ? results : null, refresh: localize,
+  window.SettingsExperience = { search, clearSearch, selectProfile, refreshNotificationProfiles, sidebarTarget, sidebarVisible, searchPanel: () => searchActive ? results : null, refresh: localize,
     handleNavigationAction: action => searchAction(action) || !searchActive && dashboardTabs?.action(action), selectDashboardGroup: id => dashboardTabs?.select(id) };
 })();

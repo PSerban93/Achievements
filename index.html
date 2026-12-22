@@ -23,6 +23,7 @@
     <script src="utils/config-platform-groups.js"></script>
     <script src="utils/controller-button-icons.js"></script>
     <script src="utils/trophy-mode.js"></script>
+    <script src="utils/achievement-icon-view.js"></script>
     <script src="utils/achievement-order.js"></script>
     <script src="utils/overlay-opacity.js"></script>
     <script src="utils/overlay-layout.js"></script>
@@ -6035,6 +6036,7 @@
                     >
                       &times;
                     </button>
+                    <div class="config-modal-body" data-scroll-container="1">
                     <h2 id="configFormTitle" style="margin-top: 0">
                       Config Form
                     </h2>
@@ -6232,6 +6234,7 @@
                           Regenerate Schema
                         </button>
                       </div>
+                    </div>
                     </div>
                   </div>
                 </div>
@@ -7697,6 +7700,7 @@
     <script src="utils/dashboard-card-tilt.js"></script>
     <script src="utils/achievement-enabler/panel.js"></script>
     <script src="utils/modal-layout.js"></script>
+    <script src="utils/config-modal-layout.js"></script>
     <script src="utils/achievement-media-viewer.js"></script>
     <script src="utils/on-screen-keyboard.js"></script>
     <script src="utils/dashboard-view-settings.js"></script>
@@ -7852,7 +7856,7 @@
           select.appendChild(option);
         }
         if (
-          selected &&
+          !window.__appThemeRegistryPayload && selected &&
           !Array.from(select.options).some(
             (option) => option.value === selected,
           )
@@ -7862,7 +7866,7 @@
           option.textContent = selected;
           select.appendChild(option);
         }
-        select.value = selected || "dracula";
+        select.value = !window.__appThemeRegistryPayload || themes.some(theme => theme.id === selected) ? selected || "dracula" : "dracula";
       }
       async function loadAppThemeRegistry({ reload = false } = {}) {
         try {
@@ -7872,6 +7876,10 @@
           if (typeof loader === "function") {
             const payload = await loader();
             registerAppThemePayload(payload);
+            if (payload.appTheme) {
+              window.__preferencesCache = { ...(getCachedPreferences() || {}), appTheme: payload.appTheme };
+              applyAppTheme(payload.appTheme);
+            }
           }
         } catch {}
         populateAppThemeSelect(getCachedPreferences()?.appTheme || "dracula");
@@ -9067,36 +9075,6 @@
         return q ? decodeURIComponent(q) : "";
       }
       //Achievements Images
-      async function resolveAchievementIcon(imgEl, cfgPath, rel) {
-        const FALLBACK = getAppIconUrl();
-        const r = String(rel || "");
-        const base = r.split(/[\\/]/).pop();
-
-        const candidates = []
-          .concat(r ? [`${cfgPath}\\${r}`] : [])
-          .concat([
-            `${cfgPath}\\achievement_images\\${base}`,
-            `${cfgPath}\\steam_settings\\achievement_images\\${base}`,
-            `${cfgPath}\\img\\${base}`,
-            `${cfgPath}\\images\\${base}`,
-          ])
-          .filter((v, i, a) => v && a.indexOf(v) === i)
-          .map((p) => `file:///${p.replace(/\\/g, "/")}`);
-
-        let i = 0;
-        const tryNext = () => {
-          if (i >= candidates.length) {
-            imgEl.src = FALLBACK;
-            return;
-          }
-          imgEl.onerror = () => {
-            i++;
-            tryNext();
-          };
-          imgEl.src = candidates[i];
-        };
-        tryNext();
-      }
 
       const ACHIEVEMENT_TABLE_STATUS_SEQUENCE = ["all", "locked", "unlocked"];
       const ACHIEVEMENT_TABLE_SORT_SEQUENCE = ["off", "asc", "desc"];
@@ -10640,10 +10618,6 @@
 
           const saved = savedAchievementsObj?.achievements?.[achievement.name];
           const imgRel = saved?.earned ? icon : iconGray;
-          const imagePath = `file:///${`${achievementsDataObj.config_path}\\${imgRel}`.replace(
-            /\\/g,
-            "/",
-          )}`;
 
           const statusLocked =
             (window.i18nUi &&
@@ -10886,10 +10860,11 @@
           row.append(tdImg, tdText, tdStatus, tdRarity);
           tableBody.appendChild(row);
           const imgEl = row.querySelector("img.ach-icon");
-          resolveAchievementIcon(
+          window.AchievementIconView.render(
             imgEl,
             achievementsDataObj.config_path,
             imgRel,
+            { state: saved?.earned ? "unlocked" : "locked", icon, iconGray },
           );
         }
         syncAchievementSelectionToRenderedRows();
@@ -11163,6 +11138,9 @@
           );
         }
         if (state?.kind === "app-update") {
+          if (String(state.phase || "").startsWith("update")) {
+            return tUi("main.update.progress.installTitle", "Installing Update");
+          }
           return tUi("main.update.progress.title", "Downloading Update");
         }
         if (state?.kind === "schema-regenerate") {
@@ -11188,6 +11166,15 @@
         detail = "",
         state = null,
       ) {
+        if (state?.kind === "app-update") {
+          const installPhases = {
+            updateVerifying: ["main.update.progress.verifying", "Verifying the update…"],
+            updatePreparing: ["main.update.progress.saving", "Finishing recordings and saving your data…"],
+            updateInstalling: ["main.update.progress.restarting", "Starting the installer…"],
+            updateInstallFailed: ["main.update.error.installFailed", "The update could not be installed."],
+          };
+          if (installPhases[phase]) return tUi(...installPhases[phase]);
+        }
         if (state?.kind === "executable-search") {
           return tUi(`executableFinder.${state.resultStatus || "searching"}`, "Searching…");
         }
@@ -12014,6 +12001,7 @@
         document
           .getElementById("closeConfigModal")
           .addEventListener("click", () => {
+            window.ConfigModalLayout?.close();
             const modal = document.getElementById("configModal");
             modal.classList.add("hidden");
             modal.setAttribute("aria-hidden", "true");
@@ -12351,6 +12339,7 @@
           "ui.config.formCreateTitle",
           "Create New Config",
         );
+        window.ConfigModalLayout?.open();
         requestAnimationFrame(() => {
           document.getElementById("configName")?.focus({ preventScroll: true });
         });
@@ -12461,6 +12450,7 @@
             "ui.config.formEditTitle",
             "Edit Config",
           );
+          window.ConfigModalLayout?.open();
           requestAnimationFrame(() => {
             document
               .getElementById("configName")
@@ -14664,6 +14654,46 @@
         }
       }
 
+      window.CustomisationAssetsUI = {
+        confirm: (name) => safeConfirm({
+          title: tUi("customisationAssets.delete", "Delete"),
+          message: tUi("customisationAssets.confirm", 'Delete "{name}"?').replace("{name}", name),
+          detail: tUi("customisationAssets.deleteNote", "Active selections will return to their defaults. The item will be moved to the trash."),
+        }),
+        async refresh(kind) {
+          const prefs = await loadPreferencesFromDisk();
+          if (kind === "theme") {
+            await loadAppThemeRegistry({ reload: true });
+            return;
+          }
+          await ensurePresetOptionsLoaded(true);
+          const catalogue = document.getElementById("presetDropdown");
+          const selectPreset = (select, value) => {
+            const options = [...select.options];
+            select.value = options.find(option => option.value === value)?.value ??
+              options.find(option => option.value.toLowerCase() === String(value).toLowerCase())?.value ??
+              options.find(option => option.value.toLowerCase() === "default")?.value ?? options[0]?.value ?? "";
+          };
+          if (catalogue) {
+            selectPreset(catalogue, prefs.preset || "default");
+            const mappings = [["settings-presetDropdown", "preset"], ["settings-rarePresetDropdown", "rarePreset"],
+              ["settings-platinumPresetDropdown", "platinumPreset"],
+              ...EMULATOR_NOTIFICATION_SETTINGS.map(setting => [setting.presetId, getEmulatorPrefKey(setting, "Preset")])];
+            for (const [id, key] of mappings) {
+              const select = document.getElementById(id);
+              if (!select) continue;
+              select.innerHTML = catalogue.innerHTML;
+              selectPreset(select, prefs[key] || "default");
+              const hidden = document.getElementById(`${key}Value`);
+              if (hidden) hidden.value = select.value;
+            }
+          }
+          await populateSanPresetControls(prefs);
+          populateProgressPresetControl(prefs);
+          refreshNativeWindowsNotificationControls();
+        },
+      };
+
       async function safeConfirmWithCheckbox(opts) {
         logUiEvent("info", "ui:confirm:start", {
           title: opts?.title || "",
@@ -14703,6 +14733,7 @@
       let appUpdateDownloadedPromptVersion = "";
       let appUpdateAvailablePromptBusy = false;
       let appUpdateDownloadedPromptBusy = false;
+      let appUpdateInstallFailureBusy = false;
 
       function normalizeUpdateNotesText(raw = "") {
         const source = String(raw || "").trim();
@@ -14828,10 +14859,11 @@
               { version },
               `Version ${version} is available.`,
             ),
-            detail: tUi(
-              "main.update.available.detail",
-              "Do you want to download and install it now?",
-            ),
+            detail: payload.automaticInstall
+              ? payload.platform === "linux"
+                ? tUi("main.update.available.appImageRestartDetail", "The update will download, safely replace the current AppImage and restart Achievements.")
+                : tUi("main.update.available.autoRestartDetail", "The update will download, install automatically and restart Achievements. Windows may ask for permission.")
+              : tUi("main.update.available.detail", "Do you want to download and install it now?"),
             notesTitle: releaseName,
             notes: releaseNotes,
             okText: tUi("main.update.available.updateNow", "Update now"),
@@ -14843,24 +14875,28 @@
             });
             return;
           }
-          const result = await window.api?.downloadAppUpdate?.();
-          if (!result?.success) {
-            showNotification(
-              result?.error
-                ? `${tUi("main.update.error.message", "The update could not be downloaded.")}\n${result.error}`
-                : tUi(
-                    "main.update.error.message",
-                    "The update could not be downloaded.",
-                  ),
-              "#f44336",
-            );
-            return;
+          let result;
+          for (;;) {
+            result = await window.api?.downloadAppUpdate?.();
+            if (result?.success) break;
+            appUpdateAvailablePromptVersion = "";
+            const retry = await safeConfirm({
+              title: tUi("main.update.error.title", "Update failed"),
+              message: tUi("main.update.error.message", "The update could not be downloaded."),
+              detail: String(result?.error || ""),
+              okText: tUi("main.update.error.retry", "Retry"),
+              cancelText: tUi("main.update.available.later", "Later"),
+            });
+            if (!retry) return;
           }
+          appUpdateAvailablePromptVersion = version;
           logUiEvent("info", "app-update:download-requested-ui", {
             version,
             state: result?.state || null,
           });
         } catch (err) {
+          appUpdateAvailablePromptVersion = "";
+          showNotification(`${tUi("main.update.error.message", "The update could not be downloaded.")}\n${err?.message || String(err)}`, "#f44336");
           logUiEvent("error", "app-update:available-prompt-failed", {
             version,
             message: err?.message || String(err),
@@ -14873,6 +14909,10 @@
       async function handleAppUpdateDownloaded(payload = {}) {
         const version = String(payload?.version || "").trim();
         if (!version) return;
+        if (payload.automaticInstall) {
+          appUpdateDownloadedPromptVersion = version;
+          return;
+        }
         if (appUpdateDownloadedPromptBusy) return;
         if (appUpdateDownloadedPromptVersion === version) return;
         appUpdateDownloadedPromptBusy = true;
@@ -14898,8 +14938,12 @@
             });
             return;
           }
-          await window.api?.installAppUpdate?.();
+          const result = await window.api?.installAppUpdate?.();
+          if (!result?.success && !result?.notified) {
+            void handleAppUpdateInstallFailed({ version, error: result?.error });
+          }
         } catch (err) {
+          void handleAppUpdateInstallFailed({ version, error: err?.message || String(err) });
           logUiEvent("error", "app-update:downloaded-prompt-failed", {
             version,
             message: err?.message || String(err),
@@ -14909,11 +14953,53 @@
         }
       }
 
+      async function handleAppUpdateInstallFailed(payload = {}) {
+        if (appUpdateInstallFailureBusy) return;
+        appUpdateInstallFailureBusy = true;
+        appUpdateDownloadedPromptVersion = "";
+        appUpdateAvailablePromptVersion = "";
+        let error = String(payload.error || "");
+        let downloadAgain = payload.stage === "verifying";
+        try {
+          for (;;) {
+            const retry = await safeConfirm({
+              title: tUi("main.update.error.title", "Update failed"),
+              message: tUi("main.update.error.installFailed", "The update could not be installed."),
+              detail: error,
+              okText: tUi("main.update.error.retry", "Retry"),
+              cancelText: tUi("main.update.downloaded.later", "Later"),
+            });
+            if (!retry) return;
+            try {
+              const result = downloadAgain
+                ? await window.api?.downloadAppUpdate?.()
+                : await window.api?.installAppUpdate?.();
+              if (result?.success) return;
+              error = String(result?.error || "");
+              if (!downloadAgain) downloadAgain = result?.stage === "verifying";
+            } catch (err) { error = err?.message || String(err); }
+          }
+        } catch (err) {
+          logUiEvent("error", "app-update:install-failure-prompt-failed", {
+            message: err?.message || String(err),
+          });
+          showNotification(tUi("main.update.error.installFailed", "The update could not be installed."), "#f44336");
+        } finally {
+          appUpdateInstallFailureBusy = false;
+        }
+      }
+
       window.api?.onAppUpdateAvailable?.((payload) => {
         void handleAppUpdateAvailable(payload);
       });
       window.api?.onAppUpdateDownloaded?.((payload) => {
         void handleAppUpdateDownloaded(payload);
+      });
+      window.api?.onAppUpdateInstallFailed?.((payload) => {
+        void handleAppUpdateInstallFailed(payload);
+      });
+      window.api?.onAppUpdateRestored?.(() => {
+        showNotification(tUi("main.update.error.restored", "The new version could not be started. The previous version has been restored."), "#ff9800");
       });
 
       async function safeRefocus() {
@@ -15772,6 +15858,7 @@
           );
         }
         window.__refreshNotificationPlacementControls?.();
+        window.SettingsExperience?.refreshNotificationProfiles();
         if (!active) {
           refreshNativeWindowsNotificationControls();
         }
@@ -17578,8 +17665,9 @@
       }
 
       async function loadPreferences() {
-        const prefs = platformSettingsPreferences(await loadPreferencesFromDisk());
-        await loadAppThemeRegistry();
+        let prefs = platformSettingsPreferences(await loadPreferencesFromDisk());
+        const themeRegistry = await loadAppThemeRegistry();
+        if (themeRegistry?.appTheme) prefs = { ...prefs, appTheme: themeRegistry.appTheme };
         applyAppTheme(prefs.appTheme);
         renderSteamApiKeyStatusFromPrefs(prefs);
         await syncSteamOfficialAccountDropdown(prefs);
@@ -21899,6 +21987,15 @@
             ],
           },
           {
+            title: "Dashboard statistics",
+            tokens: [
+              ["app-dashboard-stats-bg", "Background"],
+              ["app-dashboard-stats-text", "Text"],
+              ["app-dashboard-stats-icon", "Icons"],
+              ["app-dashboard-stats-border", "Border and dividers"],
+            ],
+          },
+          {
             title: "Text & accents",
             tokens: [
               ["app-text", "Primary text"],
@@ -21989,6 +22086,11 @@
             <nav class="theme-preview-sidebar" aria-hidden="true"><span class="is-active"></span><span></span><span></span></nav>
             <div class="theme-preview-main">
               <strong class="theme-preview-heading"></strong><span class="theme-preview-description"></span>
+              <div class="theme-preview-dashboard-stats">
+                <span><i class="fa-solid fa-gamepad" aria-hidden="true"></i><b>42</b><small class="theme-preview-stats-games"></small></span>
+                <span><i class="fa-solid fa-trophy" aria-hidden="true"></i><b>12</b><small class="theme-preview-stats-perfect"></small></span>
+                <span><i class="fa-solid fa-chart-simple" aria-hidden="true"></i><b>69%</b><small class="theme-preview-stats-average"></small></span>
+              </div>
               <div class="theme-preview-content">
                 <article class="theme-preview-card"><div class="theme-preview-art"><span>★</span></div><div class="theme-preview-card-footer"><b></b><small></small></div></article>
                 <div class="theme-preview-settings"><strong></strong><div class="theme-preview-actions"><input readonly tabindex="-1"><button type="button" tabindex="-1"></button></div><div class="theme-preview-control-states"><span class="theme-preview-focused-input"></span><span class="theme-preview-hover-select"></span></div><div class="theme-preview-select"><span class="theme-preview-select-current"></span><div class="theme-preview-select-options"><span class="is-selected"></span><span class="is-hovered"></span><span class="is-disabled"></span></div></div></div>
@@ -22046,6 +22148,21 @@
             ).textContent =
               `42% ${themeEditorText("previewComplete", "complete")}`;
           },
+        );
+        bindPreviewUiText(
+          ".theme-preview-stats-games",
+          "settings.stats.games",
+          "Games",
+        );
+        bindPreviewUiText(
+          ".theme-preview-stats-perfect",
+          "settings.stats.perfectGames",
+          "Perfect Games",
+        );
+        bindPreviewUiText(
+          ".theme-preview-stats-average",
+          "dashboard.stats.averageCompletion",
+          "Avg. Completion",
         );
         bindPreviewUiText(
           ".theme-preview-settings > strong",
@@ -22239,6 +22356,52 @@
           preview.classList.toggle("is-glass", Boolean(previewEffects.glass));
         };
 
+        const statsTokens = groups.find(
+          (group) => group.title === "Dashboard statistics",
+        ).tokens.map(([token]) => token);
+        const statsDefaults = {
+          "app-dashboard-stats-bg": "color-mix(in srgb, var(--app-panel-bg) 15%, transparent)",
+          "app-dashboard-stats-text": "var(--app-text)",
+          "app-dashboard-stats-icon": "var(--app-accent)",
+          "app-dashboard-stats-border": "var(--app-border-subtle)",
+        };
+        const colourProbe = document.createElement("span");
+        colourProbe.hidden = true;
+        preview.appendChild(colourProbe);
+        const colourCanvas = document.createElement("canvas");
+        colourCanvas.width = colourCanvas.height = 1;
+        const colourContext = colourCanvas.getContext("2d", { willReadFrequently: true });
+        const setColorEditor = (token, value) => {
+          const editor = colorEditors.get(token);
+          let parsed = parseCustomisationColor(value, "#808080");
+          // Resolve adaptive CSS colours only for these controls. Keep the
+          // expression in the draft until the user chooses a manual colour.
+          if (!parsed.valid && statsTokens.includes(token) && colourContext) {
+            colourProbe.style.color = `var(--${token})`;
+            colourContext.clearRect(0, 0, 1, 1);
+            colourContext.fillStyle = getComputedStyle(colourProbe).color;
+            colourContext.fillRect(0, 0, 1, 1);
+            const a = colourContext.getImageData(0, 0, 1, 1).data[3];
+            // Read the RGB channels at full opacity to avoid rounding colour
+            // channels through a nearly transparent premultiplied pixel.
+            colourProbe.style.color = `rgb(from var(--${token}) r g b / 1)`;
+            colourContext.clearRect(0, 0, 1, 1);
+            colourContext.fillStyle = getComputedStyle(colourProbe).color;
+            colourContext.fillRect(0, 0, 1, 1);
+            const [r, g, b] = colourContext.getImageData(0, 0, 1, 1).data;
+            parsed = parseCustomisationColor(`rgba(${r}, ${g}, ${b}, ${a / 255})`);
+          }
+          editor.picker.value = parsed.color;
+          editor.alpha.value = String(100 - parsed.alpha);
+          editor.alpha.disabled = !parsed.valid;
+          editor.alphaOutput.value = parsed.valid ? `${editor.alpha.value}%` : "—";
+          const swatchValue = statsTokens.includes(token) && parsed.valid
+            ? toCustomisationColor(parsed.color, parsed.alpha)
+            : value;
+          editor.swatch.style.background = swatchValue;
+          editor.swatch.title = swatchValue;
+        };
+
         for (const group of groups) {
           const fieldset = document.createElement("fieldset");
           fieldset.className = "customisation-editor-group";
@@ -22293,6 +22456,11 @@
               swatch.title = draftTokens[token];
               preview.classList.add("is-live");
               applyPreview();
+              if (!statsTokens.includes(token)) {
+                for (const statsToken of statsTokens) {
+                  setColorEditor(statsToken, draftTokens[statsToken]);
+                }
+              }
             };
             picker.addEventListener("input", () => {
               if (alpha.disabled) {
@@ -22306,6 +22474,23 @@
             grid.appendChild(row);
           }
           fieldset.appendChild(grid);
+          if (group.title === "Dashboard statistics") {
+            const followTheme = makeEditorButton(
+              themeEditorText("followTheme", "Use theme colours"),
+              "settings-action-btn theme-editor-reset",
+            );
+            followTheme.id = "theme-dashboard-stats-reset";
+            bindThemeText(followTheme, "followTheme", "Use theme colours");
+            followTheme.addEventListener("click", () => {
+              Object.assign(draftTokens, statsDefaults);
+              preview.classList.add("is-live");
+              applyPreview();
+              for (const token of statsTokens) {
+                setColorEditor(token, draftTokens[token]);
+              }
+            });
+            fieldset.appendChild(followTheme);
+          }
           controls.appendChild(fieldset);
         }
 
@@ -22350,20 +22535,16 @@
           const defaults = await getBaseStyleValues(baseId);
           if (revision !== loadRevision) return;
           draftTokens = {
+            ...defaults,
+            ...statsDefaults,
             ...(baseTheme.tokens || {}),
             ...(theme.tokens || {}),
           };
+          previewBaseId = baseId;
+          applyPreview();
           for (const [token, editor] of colorEditors) {
             const value = draftTokens[token] || defaults[token] || "#808080";
-            const parsed = parseCustomisationColor(value, "#808080");
-            editor.picker.value = parsed.color;
-            editor.alpha.value = String(100 - parsed.alpha);
-            editor.alpha.disabled = !parsed.valid;
-            editor.alphaOutput.value = parsed.valid
-              ? `${editor.alpha.value}%`
-              : "—";
-            editor.swatch.style.background = value;
-            editor.swatch.title = value;
+            setColorEditor(token, value);
             draftTokens[token] = value;
           }
           for (const [token, editor] of radiusEditors) {
@@ -38253,7 +38434,7 @@
           } else if (overlay === "config") {
             const modal = document
               .getElementById("configModal")
-              ?.querySelector(".modal-content");
+              ?.querySelector(".config-modal-body");
             if (modal) candidates.push(modal);
           } else {
             const main = document.getElementById("mainScroll");
@@ -40017,6 +40198,7 @@
         }
 
         // ---- Keyboard
+        let configKeyboardFocusKey = null;
         function onKeyDown(e) {
           if (window.AchievementMediaViewer?.isOpen() || window.AchievementEnablerPanel?.isOpen()) return;
           const bootListTarget =
@@ -40049,6 +40231,25 @@
             "listening",
           );
           const overlayNow = getActiveOverlaySafe();
+          if (overlayNow !== "config" || !e.repeat) configKeyboardFocusKey = null;
+          if (overlayNow === "config" && e.repeat && e.key === configKeyboardFocusKey &&
+              !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && !e.isComposing) {
+            // Stop a held arrow at the newly focused control. Release it before
+            // continuing, including when the next field has an empty value.
+            e.preventDefault();
+            return;
+          }
+          const isConfigTextEntry = overlayNow === "config" &&
+            (e.target?.tagName === "TEXTAREA" || e.target?.tagName === "INPUT" &&
+              ["text", "search", "password", "email", "url", "tel"].includes(e.target.type));
+          if (isConfigTextEntry && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) {
+            // Keep native caret/selection editing, as in Dashboard Search.
+            // Only a collapsed caret already at the text boundary may leave.
+            const field = e.target, start = field.selectionStart, end = field.selectionEnd;
+            const atBoundary = start !== null && start === end &&
+              (["ArrowLeft", "ArrowUp"].includes(e.key) ? start === 0 : end === field.value.length);
+            if (e.isComposing || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || !atBoundary) return;
+          }
           if (e.key === "Tab" && returnFromTitlebar(A.DOWN, overlayNow)) {
             e.preventDefault(); e.stopImmediatePropagation(); return;
           }
@@ -40291,7 +40492,17 @@
           };
           if (e.key in navKeys) {
             e.preventDefault();
+            const previousFocus = document.activeElement;
             route(navKeys[e.key]);
+            if (overlayNow === "config" && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key) &&
+                document.activeElement !== previousFocus) {
+              configKeyboardFocusKey = e.key;
+              const next = document.activeElement;
+              if (next?.matches("input,textarea") && typeof next.selectionStart === "number") {
+                const position = e.key === "ArrowLeft" || e.key === "ArrowUp" ? next.value.length : 0;
+                next.setSelectionRange(position, position);
+              }
+            }
           }
           const overlay = getActiveOverlaySafe();
           if (

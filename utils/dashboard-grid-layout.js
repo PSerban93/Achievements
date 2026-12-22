@@ -20,9 +20,11 @@
       const width = grid.clientWidth - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0);
       if (width <= 0) return;
       const landscape = panel.dataset.cardLayout === "landscape";
-      const value = String(columns({ width, cardWidth: landscape ? preferences.dashboardLandscapeCardWidth : preferences.dashboardPortraitCardWidth,
+      const scale = (preferences.dashboardCardScale || 100) / 100;
+      const value = String(columns({ width, cardWidth: (landscape ? preferences.dashboardLandscapeCardWidth : preferences.dashboardPortraitCardWidth) * scale,
         gap: preferences.dashboardCardSpacing, minimum: preferences.dashboardMinCardsPerRow, maximum: preferences.dashboardMaxCardsPerRow,
-        smallestWidth: landscape ? 220 : 140 }));
+        smallestWidth: (landscape ? 220 : 140) * scale }));
+      grid.closest("#dashboardPanel")?.setAttribute("data-custom-card-height", String((landscape ? preferences.dashboardLandscapeCardHeight : preferences.dashboardPortraitCardHeight) > 0));
       if (grid.style.getPropertyValue("--dashboard-grid-columns") !== value) grid.style.setProperty("--dashboard-grid-columns", value);
     }
     function schedule() {

@@ -105,6 +105,9 @@ function watchConfig(config, callbacks = {}) {
         awaitWriteFinish: { stabilityThreshold: 200, pollInterval: 50 } });
       const onSettings = (file) => {
         if (group.closed || !settingsTargets.some((target) => state.samePath(file, target))) return;
+        if (config.recomp_source_progress) {
+          try { if (state.currentInstallationMatches(config)) return; } catch { /* Re-resolve invalid/changed source settings. */ }
+        }
         for (const client of group.clients) client.config.__ps4RecompSourcePending = true;
         clearTimeout(settingsTimer);
         settingsTimer = setTimeout(() => {

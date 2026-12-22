@@ -79,13 +79,13 @@ function literalRuntime(root, source) {
   return { files, declared };
 }
 
-function discover(root, port, { titleId = "", legacyProcessName = "" } = {}) {
+function discover(root, port, { titleId = "", legacyProcessName = "", declaredRuntime = "" } = {}) {
   if (port.port === "lantern") return { executable: port.launcher || "", defaultArguments: port.lanternArguments,
     processName: path.basename(port.lanternRuntime), runtimeExecutable: port.lanternRuntime };
-  if (port.recompLauncherExecutable) {
+  if (port.recompLauncherExecutable || port.recompSourceRuntime || port.sourceContractContext) {
     const launcher = require("./recomp-launcher-installation");
     return { executable: port.recompLauncherCanLaunch ? path.relative(root, port.recompLauncherExecutable) : "",
-      runtimeExecutable: port.recompLauncherExecutable, processName: path.basename(port.recompLauncherExecutable),
+      runtimeExecutable: port.recompSourceRuntime || port.recompLauncherExecutable, processName: path.basename(port.recompSourceRuntime || port.recompLauncherExecutable),
       defaultArguments: port.recompLauncherCanLaunch ? launcher.quoteArguments(port.recompLauncherArgs) : "", recompLauncher: true,
       recompLauncherSelector: port.recompLauncherSelector };
   }
@@ -107,7 +107,8 @@ function discover(root, port, { titleId = "", legacyProcessName = "" } = {}) {
     /\.add_argument\(\s*['"]--play['"]/.test(owned[0].source) ? "--play" : "" : undefined;
   // Existing runners keep their argument-based runtime matching. Only native
   // generic installations get the new exact executable-path contract.
-  if (port.hasRunner !== false) return { executable: entry ? path.relative(root, entry) : "", processName: legacyProcessName, defaultArguments };
+  if (port.hasRunner !== false) return { executable: entry ? path.relative(root, entry) : "", processName: legacyProcessName, defaultArguments,
+    ...(declaredRuntime && executableFile(root, declaredRuntime) ? { runtimeExecutable: declaredRuntime } : {}) };
   const declarations = owned.map(({ source }) => literalRuntime(root, source));
   const declared = declarations.some((item) => item.declared);
   const runtimeCandidates = declared ? declarations.flatMap((item) => item.files) :

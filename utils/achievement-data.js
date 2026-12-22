@@ -1011,6 +1011,11 @@ function getSaveSourceDirectories(saveBase, appid) {
 // Validate ownership only. Missing/empty files remain eligible for the existing
 // watcher and parser flows. Other providers keep their own source rules.
 function inspectLocalAchievementSource(config, filePath, { directory = false } = {}) {
+  const epicStats = require("./nemirtingas-epic-stats");
+  if (!directory && epicStats.isConfig(config) && path.basename(String(filePath || "")).toLowerCase() === "stats.json") {
+    return { applies: true, allowed: epicStats.isStatsFile(config, filePath),
+      savePath: config.save_path, filePath, reason: "epic-stat-source" };
+  }
   const platform = integrationPlatform(config) || "steam";
   const provider = String(config?.achievement_source?.provider || config?.achievement_provider || "").trim().toLowerCase();
   const emu = String(config?.emu || "").trim().toLowerCase();
@@ -1097,6 +1102,15 @@ function resolveSaveFilePath(saveBase, appid) {
 }
 
 function loadAchievementsFromSaveFile(saveDir, fallback = {}, options = {}) {
+  const epicStats = require("./nemirtingas-epic-stats");
+  if (epicStats.isConfig(options.configMeta)) {
+    const meta = options.configMeta;
+    const root = meta.save_path && !["achievements.json", "stats.json"].includes(path.basename(meta.save_path).toLowerCase())
+      ? meta.save_path : saveDir;
+    const snapshot = loadAchievementsFromSaveFileRaw(root, fallback, options);
+    const schema = readAchievementSchemaArray(meta, options.selectedConfigPath, options.fullSchemaPath);
+    return epicStats.readProgress(meta, schema, snapshot, fallback, resolveSaveFilePath(root, meta.appid));
+  }
   if (String(options?.configMeta?.platform || "").trim().toLowerCase() !== "uplay") {
     return loadAchievementsFromSaveFileRaw(saveDir, fallback, options);
   }

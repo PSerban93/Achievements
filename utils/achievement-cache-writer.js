@@ -82,7 +82,15 @@ function createAchievementCacheWriter({ write = writeJsonAtomicSync,
     }
     pending.clear();
   }
-  return { save, cancel, close };
+  function flush(file) {
+    const entry = pending.get(keyFor(file));
+    if (!entry) return true;
+    unschedule(entry.timer);
+    attempt(entry, true);
+    if (pending.has(entry.key)) throw entry.lastError || new Error("Achievement cache is still waiting to be saved.");
+    return true;
+  }
+  return { save, cancel, flush, close };
 }
 
 module.exports = { createAchievementCacheWriter };

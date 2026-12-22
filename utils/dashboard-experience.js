@@ -138,13 +138,14 @@
   const sectionRanges = new Map();
   for (const [key, label, fallback, value, min, max, step, unit] of [...spec.numbers, ...spec.sectionNumbers]) {
     const sectionLimit = spec.sectionNumbers.some(field => field[0] === key);
-    const row = element("div", sectionLimit ? "dashboard-setting-slider" : "dashboard-appearance-number"), caption = element("label");
+    const dimensions = ["dashboardPortraitCardWidth", "dashboardLandscapeCardWidth", "dashboardPortraitCardHeight", "dashboardLandscapeCardHeight", "dashboardCardScale"].includes(key);
+    const row = element("div", sectionLimit || dimensions ? "dashboard-setting-slider" : "dashboard-appearance-number"), caption = element("label");
     const name = element("span", "", fallback); name.dataset.i18n = `dashboard.ui.${label}`;
     const input = element("input"); input.type = "number"; input.id = `settings-${key}`; input.value = value;
     input.min = min; input.max = max; input.step = step; caption.htmlFor = input.id; caption.id = input.id + "Label";
     caption.append(name, document.createTextNode(unit ? ` (${unit})` : "")); row.append(caption, input);
-    if (sectionLimit) {
-      const range = element("input"); range.type = "range"; range.id = input.id + "Range"; range.min = min; range.max = Math.max(50, value); range.step = step; range.value = value;
+    if (sectionLimit || dimensions) {
+      const range = element("input"); range.type = "range"; range.id = input.id + "Range"; range.min = min; range.max = dimensions ? max : Math.max(50, value); range.step = step; range.value = value;
       range.setAttribute("aria-labelledby", caption.id); input.setAttribute("aria-labelledby", caption.id); row.insertBefore(range, input); sectionRanges.set(key, range);
       range.addEventListener("input", () => { input.value = range.value; input.dispatchEvent(new Event("input", { bubbles: true })); });
       range.addEventListener("change", () => input.dispatchEvent(new Event("change", { bubbles: true })));
@@ -218,7 +219,7 @@
       else if (!drafts.has(key)) {
         input.value = String(preferences[key]);
         const range = sectionRanges.get(key);
-        if (range) { range.max = Math.max(50, preferences[key]); range.value = preferences[key]; }
+        if (range) { range.max = spec.numbers.some(field => field[0] === key) ? input.max : Math.max(50, preferences[key]); range.value = preferences[key]; }
       }
     }
     for (const key of ["dashboardPreviewAlwaysVisible", "dashboardPreviewOnSelect", "dashboardPreviewOnHover"])
@@ -238,12 +239,16 @@
     root.removeAttribute("data-dashboard-metadata");
     root.setAttribute("data-dashboard-context-background", String(preferences.dashboardContextBackground));
     for (const [property, value] of Object.entries({
-      "--dashboard-portrait-width": `${preferences.dashboardPortraitCardWidth}px`,
-      "--dashboard-landscape-width": `${preferences.dashboardLandscapeCardWidth}px`,
+      "--dashboard-portrait-width": `${preferences.dashboardPortraitCardWidth * preferences.dashboardCardScale / 100}px`,
+      "--dashboard-landscape-width": `${preferences.dashboardLandscapeCardWidth * preferences.dashboardCardScale / 100}px`,
+      "--dashboard-portrait-height": preferences.dashboardPortraitCardHeight ? `${preferences.dashboardPortraitCardHeight * preferences.dashboardCardScale / 100}px` : "auto",
+      "--dashboard-landscape-height": preferences.dashboardLandscapeCardHeight ? `${preferences.dashboardLandscapeCardHeight * preferences.dashboardCardScale / 100}px` : "auto",
       "--dashboard-card-spacing": `${preferences.dashboardCardSpacing}px`,
       "--dashboard-row-spacing": `${preferences.dashboardRowSpacing}px`,
       "--dashboard-card-title-lines": String(preferences.dashboardCardTitleLines),
     })) if (root.style.getPropertyValue(property) !== value) root.style.setProperty(property, value);
+    panel.dataset.customCardHeight = String(preferences.dashboardCustomDensity &&
+      (panel.dataset.cardLayout === "landscape" ? preferences.dashboardLandscapeCardHeight : preferences.dashboardPortraitCardHeight) > 0);
     layout.apply(preferences);
     hints.hidden = !preferences.dashboardControllerHints;
     updateHintInset();

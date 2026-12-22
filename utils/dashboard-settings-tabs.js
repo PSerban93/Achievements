@@ -30,7 +30,7 @@ window.DashboardSettingsTabs = {
     }
     function transfer(id,target) {const control=document.getElementById(id),row=control?.closest('.dashboard-setting-slider,.settings-control,.checkbox-control,.dashboard-appearance-number');if(row)target.append(row);return row;}
     const ps5Cards=block("cards","ps5Cards","PS5 game row","ps5");
-    for(const id of ["settings-dashboardPresentation-cardWidth","settings-dashboardPresentation-spacing","settings-dashboardPresentation-selectedScale","settings-dashboardGameLimitMode"])transfer(id,ps5Cards);
+    for(const id of ["settings-dashboardPresentation-cardWidth","settings-dashboardPresentation-landscapeWidth","settings-dashboardPresentation-cardHeight","settings-dashboardPresentation-cardScale","settings-dashboardPresentation-spacing","settings-dashboardPresentation-selectedScale","settings-dashboardGameLimitMode"])transfer(id,ps5Cards);
     transfer("settings-dashboardPS5Cards",ps5Cards);
     const ps5CardsHelp=document.getElementById("settings-dashboardPS5CardsHelp");if(ps5CardsHelp)ps5Cards.append(ps5CardsHelp);
     transfer("settings-dashboardSeparateLibraryCardLayout",ps5Cards);
@@ -42,7 +42,7 @@ window.DashboardSettingsTabs = {
     const preview=block("details","gamePreview","Game preview");
     for(const id of ["settings-dashboardPreviewEnabled","settings-dashboardPreviewAlwaysVisible","settings-dashboardPreviewOnSelect","settings-dashboardPreviewOnHover","settings-dashboardContextBackground"])transfer(id,preview);
     const ps5Details=block("details","ps5Details","PS5 details and background","ps5");
-    for(const id of ["settings-dashboardPresentation-detailsTop","settings-dashboardPresentation-backgroundOpacity"])transfer(id,ps5Details);
+    for(const id of ["settings-dashboardPresentation-detailsTop","settings-dashboardPresentation-detailsScale","settings-dashboardPresentation-backgroundOpacity"])transfer(id,ps5Details);
     const detailsReset=document.getElementById("settings-dashboardPresentationDetailsReset");if(detailsReset)ps5Details.append(detailsReset);
     const limits=document.querySelector('.dashboard-section-limits');if(limits)pages.get("content").append(limits);
     for(const id of ["settings-ignoreLeadingArticlesSortCheckbox","settings-hideZeroCompletionGamesCheckbox"])transfer(id,pages.get("content"));

@@ -718,7 +718,7 @@ async function fetchExophaseAchievementsMultiLang(options = {}) {
       .join("\n");
 
     let platinumLanguages;
-    if (options.selectionPurpose === "platinum") {
+    if (options.selectionPurpose === "platinum" || options.includePlatinumLanguages === true) {
       platinumLanguages = await require("./exophase-platinum-languages").loadPlatinumLanguages({
         html: selected.html, baseUrl, baseItems, achievements, langMap, requested: langKeys,
         loadPage: url => loadPage(url, Infinity), extract: extractAchievementsFromHtml, logger,

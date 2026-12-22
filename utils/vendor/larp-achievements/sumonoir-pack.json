@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "source": "https://github.com/Sumo1433/SumoNoir-Achievements/tree/cc4ee66dd800cae34f7686ceaef70dd176f640d4",
+  "release": "v3.0.0",
+  "revision": "cc4ee66dd800cae34f7686ceaef70dd176f640d4",
+  "files": [
+    {
+      "name": "list.tsv",
+      "language": null,
+      "sha256": "55e8bebc0bdc36c260d127a27a5bc9dba6738a3091ae538c363526448a3e806f",
+      "rows": 54
+    },
+    {
+      "name": "names.en.tsv",
+      "language": "english",
+      "sha256": "e3e9af50095bc21a4bb499ad9248371c75c8f82ce0c324954bfd60b475a6ef6e",
+      "rows": 54
+    },
+    {
+      "name": "names.ru.tsv",
+      "language": "russian",
+      "sha256": "7e5556a0ef32b16f5fea8351f976d97fadad3f3ff7186b5fc9eec5adcbc0b878",
+      "rows": 54
+    },
+    {
+      "name": "names.de.tsv",
+      "language": "german",
+      "sha256": "645eeed88575195e2add0e2369d69b1d1e0a12c6a1526513d80e8c7223ca8a0a",
+      "rows": 54
+    },
+    {
+      "name": "names.fr.tsv",
+      "language": "french",
+      "sha256": "6a413284c171fff1c560cb35996f65f9e2111ec809d3cfe5bb83de8860f3547d",
+      "rows": 54
+    },
+    {
+      "name": "names.zh-CN.tsv",
+      "language": "schinese",
+      "sha256": "33981b07ff978f17a3490dc2361237bb79c856a3e883e443a35b47ce8f735706",
+      "rows": 54
+    }
+  ]
+}

@@ -4,14 +4,11 @@ The macOS build includes native Schema Parse, background controller input, notif
 
 ## Build locally
 
-Use macOS 13 or newer, Node.js 24, Git, Xcode Command Line Tools, and Python 3.11
-or newer (3.12 is the CI baseline). Node and Python must both use the target
-architecture: x64 on Intel, arm64 on Apple Silicon. Python is a build dependency,
-not an installed-app requirement. Set `ACHIEVEMENTS_BUILD_PYTHON` to a Python
-executable path if `python3` resolves to the system's older Python.
-An explicit `--arch=x64` or `--arch=arm64` must match the active Node/Python
-environment. Preparation rejects a different architecture; that flag does not
-cross-compile Python or the bundled runtime.
+Use macOS 13 or newer, Node.js 24, Git and Xcode Command Line Tools. Node must
+use the target architecture: x64 on Intel, arm64 on Apple Silicon. The matching
+precompiled Schema Parse archive and provenance JSON must already be in `tools/`.
+Python is not required by the Achievements packaging process.
+An explicit `--arch=x64` or `--arch=arm64` must match the active Node architecture.
 
 ```sh
 npm ci --include=dev --include=optional
@@ -19,10 +16,9 @@ npm run prepare:mac
 npm run dist:mac
 ```
 
-`npm start`, `pack:mac`, and `dist:mac` also prepare missing/outdated components.
-The first preparation downloads the pinned generator source and installs Python
-build dependencies in `.cache/macos-build/<arch>/venv`. It does not install global
-packages or modify an installed application's runtime.
+`npm start`, `pack:mac`, and `dist:mac` also prepare missing/outdated controller
+and recorder helpers. Schema Parse is only verified and bundled; these commands
+never download its source, install Python dependencies or compile the generator.
 If source-start preparation fails, `npm start` prints the error and still launches
 with available fallbacks. Packaging remains strict and fails rather than shipping
 missing native components.
@@ -39,13 +35,12 @@ during packaging. No sandbox-disabling launch arguments are added.
 
 ## Schema Parse
 
-`build/macos-schema-source.json` pins the Detanup generator and Steam client
-source. `build/prepare-macos.js` builds `generate_emu_config` with PyInstaller,
-includes Python, CA certificates and dependency license files, and records the
-resolved dependencies and SHA-256 hashes in a provenance manifest. Changing the
-source/build recipe invalidates the cached archive. Transitive package versions
-are recorded in provenance; a freshly resolved build is not claimed to be
-bit-for-bit reproducible.
+Build `generate_emu_config` separately on a Mac of the target architecture using
+the generator's own source and build scripts. Verify the standalone result,
+including its Python runtime, CA certificates and dependency licenses, before
+adding the archive and provenance JSON to Achievements. `build/prepare-macos.js`
+checks the supplied manifest's platform, architecture, executable name and archive
+SHA-256. It does not require the generator's source or rebuild it.
 
 The distributable archive and its provenance manifest belong in `tools/`, like
 the Windows and Linux Schema Parse runtimes, and are not ignored by Git:
@@ -53,13 +48,12 @@ the Windows and Linux Schema Parse runtimes, and are not ignored by Git:
 - Intel: `schema_parse_macos_x64.tar.gz` and `schema_parse_macos_x64.provenance.json`.
 - Apple Silicon: `schema_parse_macos_arm64.tar.gz` and `schema_parse_macos_arm64.provenance.json`.
 
-Generate each pair on a Mac of the matching architecture with `npm run prepare:mac`
-and include the archive and manifest together when updating the repository. Do
-not rename a Windows/Linux archive or an archive built for another architecture.
-Preparation verifies an existing pair and rebuilds it when missing, outdated or
-invalid; a fresh clone can therefore still build when its architecture's pair
-has not yet been added. Build caches in `.cache/macos-build/` and Swift helpers
-in `utils/vendor/macos-native/` remain ignored and are prepared locally.
+Include each verified archive and its manifest together when updating the
+repository. Do not rename a Windows/Linux archive or an archive built for another
+architecture. Preparation stops with an explicit error if the requested pair is
+missing or invalid; it never compiles a replacement. Full release preflight checks
+both macOS architectures before starting package jobs. Swift helpers in
+`utils/vendor/macos-native/` remain ignored and are prepared locally.
 Installed resources are under `Achievements.app/Contents/Resources/tools`.
 The package contains only its own architecture's runtime, rather than using the
 Linux ELF binary or the Windows `.exe`.

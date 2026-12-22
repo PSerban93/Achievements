@@ -1,10 +1,13 @@
 "use strict";
 const fs = require("fs"), path = require("path"), chokidar = require("chokidar");
 const state = require("./larp-achievements");
+const launcher = require("./larp-launcher-contexts");
 
 function watchConfig(config, callbacks = {}) {
   if (!state.isConfig(config)) throw new Error("Invalid Larp watch configuration");
   const target = state.progressPath(config), directory = path.dirname(target);
+  const native = require("./larp-native-achievements").native(config);
+  const targets = native ? [target, path.join(directory, "achievements.txt")] : [target];
   let closed = false, closing = false, operation = Promise.resolve(), closePromise, contextTimer;
   let known = callbacks.getCached?.() || {};
   config.__pcPortsClosed = false;
@@ -22,30 +25,46 @@ function watchConfig(config, callbacks = {}) {
   const watcher = chokidar.watch(anchor, {
     ignoreInitial: true, ignorePermissionErrors: true, followSymlinks: false,
     depth: path.relative(anchor, directory).split(path.sep).filter(Boolean).length + 1,
-    ignored: candidate => !state.inside(candidate, target),
+    ignored: candidate => !targets.some(file => state.inside(candidate, file)),
     awaitWriteFinish: { stabilityThreshold: 350, pollInterval: 75 },
   });
   const hit = (file, flush = false) => {
-    if (closed || closing && !flush || !state.samePath(file, target)) return;
+    if (closed || closing && !flush || !targets.some(target => state.samePath(file, target))) return;
     operation = operation.then(async () => {
+      if (closed || config.__configRenaming) return;
       const parsed = state.loadConfigSnapshot(config, known);
       if (!parsed.valid) { if (!parsed.missing) callbacks.onError?.(parsed.error); return; }
       if (needsBaseline) {
         needsBaseline = false;
         seed(parsed.snapshot); return;
       }
+      if (parsed.historicalIds?.length) {
+        const history = { ...known };
+        for (const id of parsed.historicalIds) history[id] = parsed.snapshot[id];
+        seed(history);
+      }
       if (JSON.stringify(parsed.snapshot) === JSON.stringify(known)) return;
       await callbacks.onEvent?.(target, parsed.snapshot); known = parsed.snapshot;
     }).catch(error => callbacks.onError?.(error.message));
   };
-  watcher.on("add", hit).on("change", hit).on("error", error => callbacks.onError?.(error.message));
+  watcher.on("add", hit).on("change", hit).on("unlink", hit).on("error", error => callbacks.onError?.(error.message));
   const contextFiles = (config.pc_port_identity_files || []).filter(file => typeof file === "string" && path.isAbsolute(file));
+  const launcherConfigs = new Map(contextFiles
+    .map(file => [file, JSON.stringify(launcher.identityFileState(file))]));
   const contexts = callbacks.onSourceChanged && contextFiles.length ? chokidar.watch(contextFiles, {
-    ignoreInitial: true, followSymlinks: false, awaitWriteFinish: { stabilityThreshold: 350, pollInterval: 75 },
+    ignoreInitial: true, followSymlinks: false, depth: 1, awaitWriteFinish: { stabilityThreshold: 350, pollInterval: 75 },
   }) : null;
-  const contextChanged = () => {
+  const contextChanged = file => {
     clearTimeout(contextTimer);
-    contextTimer = setTimeout(() => { if (!closing && !closed) callbacks.onSourceChanged?.(); }, 500);
+    contextTimer = setTimeout(() => {
+      if (closing || closed) return;
+      let changed = false;
+      for (const [file, previous] of launcherConfigs) {
+        const next = JSON.stringify(launcher.identityFileState(file));
+        if (next !== previous) { launcherConfigs.set(file, next); changed = true; }
+      }
+      if (changed) callbacks.onSourceChanged?.();
+    }, 500);
   };
   contexts?.on("add", contextChanged).on("change", contextChanged).on("unlink", contextChanged)
     .on("error", error => callbacks.onError?.(error.message));

@@ -127,22 +127,9 @@ async function prepareInstallation(root, options = {}) {
   compiledLaunchers.restore(root, options.configs || []);
   return compiledLaunchers.prepare(root, options);
 }
-function runtimeProcessName(root, env, port) {
-  const script = port ? port.script : runScript(root);
-  // Read a literal declaration, not arbitrary Python expressions or helpers.
-  const expression = script.match(/^\s*probe\s*=\s*([^\r\n]+)/m)?.[1] || "";
-  const overrideKey = expression.match(/(?:env|os\.environ)\[['"]([A-Z][A-Z0-9_]*_PROBE)['"]\]/)?.[1];
-  if (overrideKey && env[overrideKey]) return path.basename(env[overrideKey]);
-  let declaration = expression;
-  for (const match of expression.matchAll(/\b([a-z_]\w*)\(\)/gi)) {
-    const body = script.match(new RegExp(`^def ${match[1]}\\([^\\r\\n]*\\):([\\s\\S]*?)(?=^def |$(?![\\s\\S]))`, "m"))?.[1];
-    if (body && /return\s+find_executable\(/.test(body)) declaration = body;
-  }
-  const literal = declaration.match(/find_executable\(\s*['"]([a-z0-9_.-]+)['"]\s*(\+\s*EXE_SUFFIX)?\s*\)/i);
-  if (!literal) return "";
-  return literal[1] + (literal[2] && process.platform === "win32" ? ".exe" : "");
-}
 function discoveryRootForFile(file, options = {}) {
+  const declared = require("./recomp-source-contract").discoveryRoot(file, options);
+  if (declared) return declared;
   const lanternRoot = lantern.discoveryRoot(file, options);
   if (lanternRoot) return lanternRoot;
   const evacRoot = evac.discoveryRootForFile(file, options);
@@ -260,7 +247,7 @@ function detectGames(root, options = {}) {
   if (port.port === "lantern" && !resolved.gameRoot) return [];
   if (options.isBlocked?.(resolved.userRoot) || resolved.gameRoot && options.isBlocked?.(resolved.gameRoot)) return [];
   const executable = port.launcher && fs.readdirSync(root).find((name) => name.toLowerCase() === port.launcher.toLowerCase() && regularFile(path.join(root, name))) || "";
-  const processName = runtimeProcessName(root, resolved.env, port);
+  const runtime = installations.runtimeMetadata(port, root, resolved.env), processName = runtime.processName;
   const locations = { logRoot: resolved.logRoot, logFiles: resolved.logFiles, dataRoot: resolved.dataRoot, logDirectories: resolved.logDirectories,
     settingsFiles: port.settingsFiles || [settingsFile(port)], userId: resolved.userId, hasRunner: port.hasRunner,
     ...(port.compiledLauncher ? { compiledLauncher: port.compiledLauncher } : {}),
@@ -281,11 +268,17 @@ function detectGames(root, options = {}) {
   const appid = (set?.npcommid || titleId).toLowerCase();
   if (!appid) throw new Error("PS4 Recomp native identity missing: provide npbind.dat or param.sfo");
   const title = identity.ps4_recomp_title || tsv?.title || set?.npcommid || titleId;
-  const genericExecutables = executables.discover(root, port, { titleId, legacyProcessName: processName });
+  const sourceProgress = port.sourceContractContext ? require("./recomp-source-contract").bindProgress(port.sourceContractContext,
+    { titleId, npcommid: set?.npcommid || "" }) : null;
+  const genericExecutables = executables.discover(root, port, { titleId, legacyProcessName: processName,
+    declaredRuntime: port.port === "generic" && runtime.runtimeExecutable });
   return [{ ...identity, ps4_recomp_title_id: titleId, platform: "ps4recomp", appid, game: appid, title, name: title, npcommid: set?.npcommid || "",
     port: port.port, installRoot: root, gameRoot, userRoot: resolved.userRoot, logRoot: resolved.logRoot, executable, processName,
     ...locations, ...genericExecutables, metadataFile: exported?.metadataFile || "", progressFormat: tsv ? "title-unlocks" : "logs",
-    settingsFile: settingsFile(port), trophySet: set?.trophySet ?? 0 }];
+    settingsFile: settingsFile(port), trophySet: set?.trophySet ?? 0,
+    ...(port.port === "generic" && runtime.runtimeExecutable ? { runtimeFromLauncher: true } : {}),
+    ...(port.sourceContractContext ? { sourceDeclared: true } : {}),
+    ...(sourceProgress ? { sourceProgress, progressFormat: sourceProgress.reader } : {}) }];
 }
 async function discoverGames(root, options = {}) {
   const queue = [{ directory: path.resolve(root), depth: 0 }], games = [], errors = [];
@@ -308,7 +301,7 @@ async function discoverGames(root, options = {}) {
   return { games, errors, truncated: queue.length > 0 };
 }
 function source(config) { return config.ps4_recomp_user_root || path.dirname(config.save_path || ""); }
-function timestampSource(name) { return progressSources.timestampSource(name); }
+function timestampSource(name, config) { return progressSources.timestampSource(name) || !!config?.recomp_source_progress && samePath(config.recomp_source_progress.path, progressFilePath(config, name)); }
 function progressFilePath(config, name) {
   if (path.isAbsolute(name)) return name;
   return path.join(name === "last_run.log" ? config.ps4_recomp_log_root || source(config) : source(config), name);
@@ -323,7 +316,7 @@ function progressPath(config) {
   try { return progressSources.preferred(config); }
   catch { return config.save_path || path.join(config.ps4_recomp_log_root || source(config), "last_run.log"); }
 }
-function cacheOptions(config) { return { ps4RecompSource: config.ps4_recomp_user_id ? path.join(source(config), `.profile-${config.ps4_recomp_user_id}`) : source(config) }; }
+function cacheOptions(config) { return { ps4RecompSource: config.recomp_source_progress?.path || (config.ps4_recomp_user_id ? path.join(source(config), `.profile-${config.ps4_recomp_user_id}`) : source(config)) }; }
 function hash(value) { return crypto.createHash("sha256").update(path.resolve(value).toLowerCase()).digest("hex").slice(0, 16); }
 function cacheScope(config, options = {}) {
   const source = options.ps4RecompSource || cacheOptions(config).ps4RecompSource;
@@ -362,6 +355,7 @@ function reuseGameIdentity(game, configs) {
 }
 function progressConfig(game, previous = {}) {
   return { ps4_recomp_port: game.port, ps4_recomp_install_root: game.installRoot,
+    ...(game.sourceProgress || previous.recomp_source_progress ? { recomp_source_progress: game.sourceProgress || null } : {}),
     ...(game.port === "lantern" ? { ps4_recomp_runtime_executable: game.runtimeExecutable } : {}),
     ...(game.port === "evac" ? { ps4_recomp_evac_game_id: game.evacId, ps4_recomp_evac_profile: game.evacProfile,
       ps4_recomp_evac_profiles: game.evacProfiles, ps4_recomp_trophy_set: game.trophySet,
@@ -388,6 +382,13 @@ function currentInstallationMatches(config) {
   const root = config.ps4_recomp_install_root, port = installation(root, { configs: [config] });
   if (!port) return false;
   const resolved = environment(port, root);
+  if (config.recomp_source_progress) {
+    if (!port.sourceContractContext) return false;
+    const current = require("./recomp-source-contract").bindProgress(port.sourceContractContext,
+      { titleId: config.ps4_recomp_title_id, npcommid: config.ps4_recomp_npcommid });
+    if (!isDeepStrictEqual(current, config.recomp_source_progress)) return false;
+    if (config.ps4_recomp_runtime_executable && !samePath(config.ps4_recomp_runtime_executable, port.recompSourceRuntime)) return false;
+  }
   if (!samePath(resolved.userRoot, source(config))) return false;
   if (config.ps4_recomp_log_root && !samePath(resolved.logRoot, config.ps4_recomp_log_root)) return false;
   if (!!collections.collection(port.port) || !!collections.collection(config.ps4_recomp_port)) return port.port === config.ps4_recomp_port &&
@@ -461,6 +462,9 @@ async function generateConfig(game, configsDir, options = {}) {
     game = { ...game, trophySet: previous.ps4_recomp_trophy_set, npcommid: previous.ps4_recomp_npcommid || game.npcommid || "" };
   }
   const nativePlatinum = schemaHasNativePlatinum(json(path.join(schemaDir, "achievements.json")));
+  const declaredRuntime = (game.sourceDeclared || game.runtimeFromLauncher) && game.runtimeExecutable;
+  const updateProcessName = declaredRuntime && (!previous.process_name || previous.ps4_recomp_runtime_executable &&
+    String(previous.process_name).trim().toLowerCase() === path.basename(previous.ps4_recomp_runtime_executable).toLowerCase());
   const config = { ...previous, ...gameIdentity(game.gameRoot), name: finalName, displayName: previous.displayName || game.title, appid: game.appid, platform: "ps4recomp", native_platinum: nativePlatinum,
     ...progressConfig(game, previous), config_path: schemaDir, save_path: progressPath({ ...progressConfig(game, previous), config_path: schemaDir }),
     ps4_recomp_game: game.game, ps4_recomp_port: game.port, ps4_recomp_install_root: game.installRoot,
@@ -469,15 +473,16 @@ async function generateConfig(game, configsDir, options = {}) {
       ps4_recomp_log_root: game.logRoot || game.userRoot, ps4_recomp_progress_format: game.progressFormat || "logs" } : {}),
     ps4_recomp_npcommid: game.npcommid || previous.ps4_recomp_npcommid || "",
     ps4_recomp_trophy_set: game.trophySet,
-    // No migration/backfill of existing generic configs. Discovery applies on
-    // first import; explicit user values and older launch contracts survive.
-    ...(!previousEntry && game.runtimeExecutable ? { ps4_recomp_runtime_executable: game.runtimeExecutable } : {}),
+    // A validated source declaration can move its runtime during an update.
+    // Keep older launch contracts and explicit user process names unchanged.
+    ...((!previousEntry || declaredRuntime) && game.runtimeExecutable ? { ps4_recomp_runtime_executable: game.runtimeExecutable } : {}),
     ...(game.recompLauncherSelector && (!previousEntry || previous.recomp_launcher_selector) ? { recomp_launcher_selector: game.recompLauncherSelector } : {}),
     ...(!previousEntry && game.runtimeExecutables ? { ps4_recomp_runtime_executables: game.runtimeExecutables } : {}),
-    executable: previous.executable || (!previousEntry || game.port !== "generic" ? (game.executable ? path.join(game.installRoot, game.executable) : "") : ""),
+    executable: previous.executable || (!previousEntry || game.port !== "generic" || game.sourceDeclared || game.runtimeFromLauncher ? (game.executable ? path.join(game.installRoot, game.executable) : "") : ""),
     arguments: launchArguments(previous.arguments ?? game.defaultArguments ?? (game.hasRunner === false ? "" : undefined), game.port),
-    process_name: previousEntry && game.port === "generic" ? previous.process_name || "" : previous.process_name && previous.process_name !== "bb-probe.exe" ? previous.process_name :
+    process_name: updateProcessName ? game.processName : previousEntry && game.port === "generic" ? previous.process_name || "" : previous.process_name && previous.process_name !== "bb-probe.exe" ? previous.process_name :
       game.processName || previous.process_name || "", language: previous.language || "english" };
+  if (declaredRuntime) delete config.ps4_recomp_runtime_executables;
   delete config.ps4_recomp_cache_root;
   if (game.port === "evac") evac.applyLaunch(config, previous, game);
   else if (!previousEntry && !game.recompLauncher && game.port !== "lantern") await require("./game-executable-finder").autoFindExecutable(config);
@@ -571,11 +576,13 @@ function configureCacheStorage(storage) { cacheStorage = storage; }
 function cacheIdentity(config) {
   return { game: String(config.ps4_recomp_game || config.appid || ""),
     installRoot: path.resolve(config.ps4_recomp_install_root), sourceRoot: path.resolve(source(config)),
+    ...(config.recomp_source_progress ? { sourceFile: path.resolve(config.recomp_source_progress.path) } : {}),
     ...(config.ps4_recomp_user_id ? { userId: String(config.ps4_recomp_user_id) } : {}) };
 }
 function validCacheMetadata(config, metadata) {
   if (!metadata || metadata.version !== 1 || metadata.game !== cacheIdentity(config).game ||
       !samePath(metadata.installRoot, config.ps4_recomp_install_root) || !samePath(metadata.sourceRoot, source(config)) ||
+      (config.recomp_source_progress && !samePath(metadata.sourceFile, config.recomp_source_progress.path)) ||
       (metadata.userId || "") !== String(config.ps4_recomp_user_id || "") ||
       !metadata.routing || !metadata.routing.sources || !metadata.routing.unassigned || !metadata.trophies ||
       !Number.isSafeInteger(metadata.routing.updatedAt) || metadata.routing.updatedAt < 0 ||
@@ -654,6 +661,7 @@ function readStoredCache(config) {
 }
 function collectionConfigs(config) {
   const configs = cacheStorage.getConfigs().filter((candidate) => candidate.platform === "ps4recomp" &&
+    ((!config.recomp_source_progress && !candidate.recomp_source_progress) || samePath(config.recomp_source_progress?.path, candidate.recomp_source_progress?.path)) &&
     samePath(candidate.ps4_recomp_install_root, config.ps4_recomp_install_root) && samePath(source(candidate), source(config)));
   if (!configs.some((candidate) => cacheStorage.getPath(candidate) === cacheStorage.getPath(config))) configs.push(config);
   return configs;
@@ -868,12 +876,14 @@ async function readProgressLog(config, name) {
 }
 
 async function readProgressLogs(config) {
+  if (config.recomp_source_progress) return require("./recomp-progress-readers").read(config);
   const files = await Promise.all(progressFiles(config).map((name) => readProgressLog(config, name)));
   const actual = files.find((entry) => !entry.missing && !entry.error);
   return { files, observedAt: Date.now(), sourcePath: actual ? progressFilePath(config, actual.name) : "" };
 }
 
 function readProgressLogsSync(config) {
+  if (config.recomp_source_progress) return require("./recomp-progress-readers").readSync(config);
   // Compatibility for unmonitored UI/import reads. Live monitoring always
   // supplies the single asynchronously read source shared by its clients.
   const files = progressFiles(config).map((name) => {
@@ -1014,7 +1024,7 @@ function loadConfigSnapshot(config, previous = {}, options = {}) {
           let record = current.records[event.key];
           if (record && record.id !== event.id) throw new Error("PS4 Recomp log changed its recorded trophy sequence");
           if (!record) {
-            const historical = config.ps4_recomp_port === "lantern" && event.historical === true || !options.live || timestampSource(name) && event.time > 0 && event.time < (options.since || 0) - 2000;
+            const historical = config.ps4_recomp_port === "lantern" && event.historical === true || !options.live || timestampSource(name, config) && event.time > 0 && event.time < (options.since || 0) - 2000;
             record = { id: event.id, context: event.context, game: "", time: event.time || (historical ? 0 : logRead.observedAt),
               historical, observedAt: logRead.observedAt, session: identity?.session || current.session || "" };
             current.records[event.key] = record;
@@ -1052,13 +1062,13 @@ function loadConfigSnapshot(config, previous = {}, options = {}) {
       // game's cache from those old routing records.
       if (input.missing) continue;
       for (const record of Object.values(input.records || {})) {
-        if (record.game) remember(record.id, record.time, record.game, record.historical, timestampSource(name));
+        if (record.game) remember(record.id, record.time, record.game, record.historical, timestampSource(name, config));
       }
     }
     for (const record of Object.values(state.unassigned)) {
       const input = state.sources[record.source];
       if (record.game && input && !input.missing && input.generation === record.generation) {
-        remember(record.id, record.time, record.game, record.historical, timestampSource(record.source));
+        remember(record.id, record.time, record.game, record.historical, timestampSource(record.source, config));
       }
     }
     if (before !== JSON.stringify(state)) {

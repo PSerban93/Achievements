@@ -880,8 +880,8 @@ contextBridge.exposeInMainWorld("api", {
   setDisablePlaytime: (value) =>
     ipcRenderer.send("set-disable-playtime", value),
   getDisablePlaytimeSync: () => ipcRenderer.sendSync("disable-playtime-check"),
-  resolveIconUrl: (configPath, rel) =>
-    ipcRenderer.invoke("resolve-icon-url", configPath, rel),
+  resolveIconUrl: (configPath, rel, options = {}) =>
+    ipcRenderer.invoke("resolve-icon-url", configPath, rel, options),
   getDisplayWorkArea: () => ipcRenderer.invoke("get-display-workarea"),
   // Event for receiving a new monitored achievement
   onNewAchievement: (callback) =>
@@ -962,6 +962,8 @@ contextBridge.exposeInMainWorld("api", {
   listAppThemes: () => ipcRenderer.invoke("themes:list"),
   reloadAppThemes: () => ipcRenderer.invoke("themes:reload"),
   saveCustomTheme: (draft) => ipcRenderer.invoke("themes:save-custom", draft),
+  listDeletableCustomisationAssets: () => ipcRenderer.invoke("customisation:list-deletable"),
+  deleteCustomisationAsset: (request) => ipcRenderer.invoke("customisation:delete", request),
   listSteamOfficialAccounts: () =>
     ipcRenderer.invoke("steam-official:list-accounts"),
   getEpicOfficialStatus: () => ipcRenderer.invoke("epic-official:status"),
@@ -1233,6 +1235,18 @@ contextBridge.exposeInMainWorld("api", {
   },
   downloadAppUpdate: () => ipcRenderer.invoke("app:update-download"),
   installAppUpdate: () => ipcRenderer.invoke("app:update-install"),
+  onAppUpdateInstallFailed: (callback) => {
+    if (typeof callback !== "function") return () => {};
+    const handler = (_event, data) => callback(data);
+    ipcRenderer.on("app-update:install-failed", handler);
+    return () => ipcRenderer.removeListener("app-update:install-failed", handler);
+  },
+  onAppUpdateRestored: (callback) => {
+    if (typeof callback !== "function") return () => {};
+    const handler = (_event, data) => callback(data);
+    ipcRenderer.on("app-update:restored", handler);
+    return () => ipcRenderer.removeListener("app-update:restored", handler);
+  },
   onPlaytimeUpdate: (callback) => {
     if (typeof callback !== "function") return () => {};
     const handler = (_event, data) => callback(data);

@@ -827,6 +827,7 @@ function parseEpicAchievement(entry, localized = false) {
     rarityPercent: normalizeRarityPercent(
       achievement?.rarity?.percent ?? entry?.rarity?.percent,
     ),
+    StatsThresholds: require("./nemirtingas-epic-stats").normalizeThresholds(achievement.statThresholds ?? achievement.StatsThresholds),
   };
 }
 
@@ -992,6 +993,7 @@ async function writeEpicOfficialSchema(
       icon: iconRel,
       icon_gray: iconGrayRel || iconRel,
       name: parsed.apiName,
+      ...(parsed.StatsThresholds.length ? { StatsThresholds: parsed.StatsThresholds } : {}),
     });
     if (parsed.rarityPercent !== null) {
       rarityEntries.push({

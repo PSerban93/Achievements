@@ -1147,6 +1147,7 @@ function parseEpicAchievement(entry) {
     icon,
     icon_gray: iconGray,
     rarityPercent,
+    StatsThresholds: require("./nemirtingas-epic-stats").normalizeThresholds(ach.statThresholds ?? ach.StatsThresholds),
   };
 }
 
@@ -2787,6 +2788,7 @@ async function processOneApp(appMeta, apiKey, outBaseDir, options = {}) {
           icon: iconRel,
           icon_gray: iconGrayRel,
           name: apiName,
+          ...(enEntry.StatsThresholds?.length ? { StatsThresholds: enEntry.StatsThresholds } : {}),
         });
         if (rarityPercent !== null) {
           epicRarityByApi.set(String(apiName), rarityPercent);

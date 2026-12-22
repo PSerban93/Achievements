@@ -233,8 +233,14 @@ function createRuntimePreparer(deps) {
         });
       }
       const owners = path.join(runtime, "top_owners_ids.txt");
+      const ownerRefreshFile = path.join(runtime, ".top-owners-refresh.json");
+      const ownerRefresh = await readJson(ownerRefreshFile).catch(() => null);
+      const ownersExist = await exists(owners);
+      const ownersDate = ownersExist ? (await fsp.stat(owners)).mtimeMs : 0;
+      const lastOwnerRefresh = Number(ownerRefresh?.updatedAt) || ownersDate;
+      const ownersStale = !lastOwnerRefresh || Date.now() - lastOwnerRefresh >= (deps.topOwnersTtlMs || 14 * 24 * 60 * 60 * 1000);
       let topOwnersRefreshed = false;
-      if (options.refreshTopOwners === true || !(await exists(owners))) {
+      if (options.refreshTopOwners === true || !ownersExist || ownersStale) {
         try {
           await deps.refreshOwners({
             outputPath: owners, limit: options.topOwnersLimit || 250,
@@ -244,11 +250,18 @@ function createRuntimePreparer(deps) {
         } catch (error) {
           if (options.signal?.aborted || isCancelled(error)) throw error;
           if (!(await exists(owners))) {
-            error.prepareStage = "refresh-top-owners";
-            throw error;
+            // Generators include their own owners and can discover reviewers.
+            // An unavailable external ladder must not disable the runtime.
+            await io("create-local-top-owners", () => fsp.writeFile(owners, "", { flag: "wx" }), options);
           }
           warnings.push(describe(error, "refresh-top-owners"));
           log("warn", "schema-parse:top-owners:local-fallback", describe(error, "refresh-top-owners"));
+        }
+      } else if (!ownerRefresh) {
+        try { await writeJson(ownerRefreshFile, { updatedAt: lastOwnerRefresh }, options, "remember-top-owners-date"); }
+        catch (error) {
+          if (options.signal?.aborted || isCancelled(error)) throw error;
+          warnings.push(describe(error, "remember-top-owners-date"));
         }
       }
       return {

@@ -44,6 +44,9 @@
 .preset-picker .preset-picker-star.is-favorite { color: var(--app-warning); opacity: 1; }
 .preset-picker-star.is-favorite svg { fill: currentColor; }
 .preset-picker .preset-picker-star:disabled { opacity: .2; cursor: wait; }
+.preset-picker .preset-picker-delete { display: grid; place-items: center; flex: 0 0 34px; width: 34px; margin: 0; padding: 7px; background: transparent; border-radius: var(--app-radius-md); color: var(--app-danger); }
+.preset-picker .preset-picker-delete:hover, .preset-picker .preset-picker-delete:focus-visible { background: var(--app-hover-bg); outline: 1px solid var(--app-danger); outline-offset: -3px; }
+.preset-picker-hint.is-theme { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .preset-picker-status { padding: 12px 15px; color: var(--app-text); opacity: .7; }
 .preset-picker-status[hidden] { display: none; }
 .preset-picker-hint { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding: 8px 12px; overflow-x: auto; border-top: 1px solid var(--app-border-subtle); background: var(--app-card-footer-bg); font-size: 12px; flex-shrink: 0; }

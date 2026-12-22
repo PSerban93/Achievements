@@ -25,7 +25,10 @@
   --app-image-bg: #1a1b23;
   --achievement-icon-size: 60px;
   --achievement-text-size: 1rem;
-  --dashboard-stats-text-color: var(--app-text);
+  --app-dashboard-stats-bg: color-mix(in srgb, var(--app-panel-bg) 15%, transparent);
+  --app-dashboard-stats-text: var(--app-text);
+  --app-dashboard-stats-icon: var(--app-accent);
+  --app-dashboard-stats-border: var(--app-border-subtle);
   --app-radius-xs: 3px;
   --app-radius-sm: 4px;
   --app-radius-md: 6px;
@@ -4168,6 +4171,37 @@ body.profile-importing #bootLoading {
 #configModal {
   z-index: 10004;
 }
+#configModal > .modal-content {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: min(742px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+}
+#configModal > .modal-resize-positioned {
+  position: absolute;
+}
+#configModal > .modal-resizing {
+  transition: none;
+  user-select: none;
+}
+#configModal .config-modal-body {
+  flex: 1;
+  box-sizing: border-box;
+  min-height: 0;
+  overflow: auto;
+  padding: 20px;
+}
+#configModal #configFormTitle {
+  padding-right: 28px;
+}
+#configModal .modal-resizing .settings-resize-handle::after {
+  opacity: 1;
+}
 
 #dashboardPanel {
   position: absolute;
@@ -4203,12 +4237,12 @@ body.profile-importing #bootLoading {
   align-items: center;
   gap: 10px;
   font-size: 12px;
-  color: var(--app-muted);
+  color: var(--app-dashboard-stats-text);
   user-select: none;
 }
 
 #dashboardStats strong {
-  color: var(--dashboard-stats-text-color);
+  color: var(--app-dashboard-stats-text);
 }
 
 #dashboardStats .sep {
@@ -4992,9 +5026,9 @@ body.profile-importing #bootLoading {
   min-width: 0;
   max-width: 100%;
   padding: 10px 12px;
-  border: 1px solid var(--app-border-subtle);
+  border: 1px solid var(--app-dashboard-stats-border);
   border-radius: var(--app-radius-lg);
-  background: #3d007178;
+  background: var(--app-dashboard-stats-bg);
 }
 
 #dashboardStats .dashboard-stat {
@@ -5007,11 +5041,11 @@ body.profile-importing #bootLoading {
 }
 
 #dashboardStats .dashboard-stat + .dashboard-stat {
-  border-left: 1px solid var(--app-border-subtle);
+  border-left: 1px solid var(--app-dashboard-stats-border);
 }
 
 .dashboard-stat-icon {
-  color: var(--app-accent);
+  color: var(--app-dashboard-stats-icon);
   font-size: 18px;
 }
 
@@ -5029,8 +5063,40 @@ body.profile-importing #bootLoading {
   white-space: nowrap;
 }
 
+.theme-preview-dashboard-stats {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px;
+  margin: 10px 0;
+  border: 1px solid var(--app-dashboard-stats-border);
+  border-radius: var(--app-radius-lg);
+  background: var(--app-dashboard-stats-bg);
+  color: var(--app-dashboard-stats-text);
+}
+
+.theme-preview-dashboard-stats > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+}
+
+.theme-preview-dashboard-stats > span + span {
+  border-inline-start: 1px solid var(--app-dashboard-stats-border);
+}
+
+.theme-preview-dashboard-stats i {
+  color: var(--app-dashboard-stats-icon);
+}
+
+.theme-preview-dashboard-stats small {
+  color: inherit;
+}
+
 .dashboard-stat-copy > span {
-  color: var(--dashboard-stats-text-color);
+  color: var(--app-dashboard-stats-text);
   font-size: 12px;
   line-height: 1.25;
 }

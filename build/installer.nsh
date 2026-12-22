@@ -3,3 +3,22 @@
 !macro customHeader
   !include "${BUILD_RESOURCES_DIR}\installer-process-close.nsh"
 !macroend
+
+# Older application versions launch updates with --updated but without /S.
+# Preserve the ordinary wizard for a manual installation or reinstall.
+!macro customInit
+  ${if} ${isUpdated}
+    SetSilent silent
+  ${endif}
+!macroend
+
+# New updater calls use --force-run and are relaunched by electron-builder.
+# Provide the same relaunch for updates initiated by older application versions.
+!macro customInstall
+  ${if} ${isUpdated}
+  ${andIf} ${Silent}
+  ${andIfNot} ${isForceRun}
+    HideWindow
+    !insertmacro StartApp
+  ${endif}
+!macroend

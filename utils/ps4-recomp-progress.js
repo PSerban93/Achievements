@@ -58,6 +58,7 @@ function binaryProfiles(config, user) {
   return selected;
 }
 function files(config) {
+  if (config.recomp_source_progress) return [config.recomp_source_progress.path];
   if (config.ps4_recomp_port === "evac") return evac.paths(config);
   const user = config.ps4_recomp_user_root || path.dirname(config.save_path || "");
   // Lantern's append-only journal owns this exact player profile. Do not fall

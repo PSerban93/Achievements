@@ -40,6 +40,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.release_tag || '' }}
           RELEASE_REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+          SCHEMA_PARSE_MACOS_ARCHES: x64,arm64
         run: node build/release-preflight.js
 
   linux:

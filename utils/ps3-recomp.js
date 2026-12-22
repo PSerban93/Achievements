@@ -74,7 +74,7 @@ function detectGames(root, options = {}) {
   const legacyLaunch = launchContract(root);
   if (!legacyLaunch && !options.launcherContext) {
     const declared = launcherInstallation.read(root, options);
-    const contexts = declared.contexts.filter(context => launcherInstallation.gameDirectories(context, options)
+    const contexts = declared.contexts.filter(context => (!context.platform || context.platform === "ps3recomp") && launcherInstallation.gameDirectories(context, options)
       .some(dir => regular(path.join(dir, "PARAM.SFO")) && fs.existsSync(path.join(dir, "TROPDIR"))));
     if (contexts.length) {
       const games = contexts.flatMap(launcherContext => detectGames(root, { ...options, launcherContext }));
