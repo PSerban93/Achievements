@@ -19,6 +19,7 @@
   ${andIf} ${Silent}
   ${andIfNot} ${isForceRun}
     HideWindow
-    !insertmacro StartApp
+    # StartApp declares a global variable and the builder already expands it.
+    ${StdUtils.ExecShellAsUser} $0 "$launchLink" "open" "--updated"
   ${endif}
 !macroend
