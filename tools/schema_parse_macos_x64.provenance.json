@@ -2,11 +2,11 @@
   "platform": "darwin",
   "arch": "x64",
   "archive": "schema_parse_macos_x64.tar.gz",
-  "sha256": "edc236dde7ad1b66d0d462ce992f295990b416caee538d114bd7b71477f895bb",
+  "sha256": "c6c03a2ee3696c6b3c7aea2464d3ff03372ccb96e61d61c72e769ca6fdc2cc40",
   "executable": "generate_emu_config",
-  "executableSha256": "d112e61296f3f6a2ee324cb4e14cd4378281083e142880307058dec86b2aa540",
+  "executableSha256": "3734fae387b83396a87c91e0af9bc4c53a4d018eda6ca996eba0c632be4be020",
   "pythonVersion": "3.14.10",
-  "builtAt": "2026-12-19T06:41:44.576912+00:00",
+  "builtAt": "2026-12-25T11:23:54.100731+00:00",
   "dependencies": [
     "altgraph==0.17.5",
     "cachetools==8.0.5",
@@ -33,9 +33,9 @@
     "zope.interface==8.7"
   ],
   "sourceFilesSha256": {
-    "generate_emu_config.py": "ea09ce50ec90bba3f28506602f39ed59c009209125f11ac98b8232e711ceecf2",
+    "generate_emu_config.py": "f87f5673fb98e5eaa2dc0cb850d58d602043c92a5f571ead7c6fd6678580b349",
     "steam_cm_transport.py": "f4b324be942bc2b232f871a8b0667d7e6166e30c64000417531a8b193cdaa8a2",
-    "stats_schema_achievement_gen/achievements_gen.py": "f7195a1de71d0059aa31f329c5f6ed71680012e276abcaa33ccba8225f67809f",
-    "requirements.txt": "57c44261b811e86449c486986d882b5f2dd140a128b6c5d1afb3b56751918724"
+    "stats_schema_achievement_gen/achievements_gen.py": "c59726d4f46a6b755a002dc80637dce9e24e7055de5da9f0c4ae8e06c41b911b",
+    "requirements.txt": "7e1a367268dbe629fa9f9beaf8202e4c9114a775338d8a1a9366b2e160d06281"
   }
 }

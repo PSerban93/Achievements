@@ -2,20 +2,42 @@
   "platform": "linux",
   "arch": "x64",
   "archive": "schema_parse_linux.tar.gz",
-  "sha256": "2baf04675db6af961221f960341f73db1f950af05e6442c16124d971ca7ebc28",
+  "sha256": "9405a4572bb9b464bfd9c5b2db1020a0095a6fde8c3af475661f3170f98f6306",
   "executable": "generate_emu_config",
-  "executableSha256": "c7b591b7ff465aaa3127426fed837e836150da4da387694ca8aaf075f1d536ba",
+  "executableSha256": "a28d10673011980524015c89de32903eff9abf4f45512d818934363321bfe85f",
   "format": "ELF64 little-endian x86-64",
   "pythonMajorMinor": "3.12",
   "minimumGlibc": "2.38",
-  "sourceRepository": "https://github.com/Detanup01/gbe_fork_tools",
-  "sourceRevision": "chesire-2026-12-18",
-  "sourceOrigin": "User-provided Linux build of CHESIRE fork final",
-  "receivedArchiveSha256": "40d541afed6b7507eed9abff619b4f428a537e29ed80f806de385004ba51f8c7",
-  "verifiedSourceModules": {
-    "generate_emu_config": true,
-    "steam_cm_transport": true,
-    "stats_schema_achievement_gen.achievements_gen": true
+  "sourceRevision": "chesire-2026-12-23",
+  "builtAt": "2026-12-25T09:49:47.221809+00:00",
+  "sourceFilesSha256": {
+    "generate_emu_config.py": "f87f5673fb98e5eaa2dc0cb850d58d602043c92a5f571ead7c6fd6678580b349",
+    "steam_cm_transport.py": "f4b324be942bc2b232f871a8b0667d7e6166e30c64000417531a8b193cdaa8a2",
+    "stats_schema_achievement_gen/achievements_gen.py": "c59726d4f46a6b755a002dc80637dce9e24e7055de5da9f0c4ae8e06c41b911b",
+    "requirements.txt": "7e1a367268dbe629fa9f9beaf8202e4c9114a775338d8a1a9366b2e160d06281"
   },
-  "notes": "Repacked the supplied generate_emu_config directory at archive root, excluding auxiliary tools. Executable and supplied files are unchanged. Added upstream and Python license notices. Strict extraction, x64 ELF dependencies, source-module bytecode comparison and managed-runtime upgrade were checked on Windows. Native execution and Steam connectivity must be confirmed on Linux."
+  "dependencies": [
+    "altgraph==0.17.5",
+    "cachetools==8.0.5",
+    "certifi==2026.11.20",
+    "charset-normalizer==3.5.3",
+    "gevent==26.9.0",
+    "gevent-eventemitter==2.1",
+    "greenlet==3.5.6",
+    "h11==0.16.0",
+    "idna==3.22",
+    "packaging==26.4",
+    "protobuf==3.20.3",
+    "pycryptodomex==3.24.2",
+    "pyinstaller==6.22.3",
+    "pyinstaller-hooks-contrib==2026.11",
+    "requests==2.34.2",
+    "setuptools==84.2.1",
+    "steam @ git+https://github.com/detiam/steam_websocket@b8239912e6a190f490aede529c08b5049096bdc8",
+    "urllib3==1.26.20",
+    "vdf @ git+https://github.com/solsticegamestudios/vdf.git@fb88ea7e38a85476743f5601b0c80d5715034623",
+    "wsproto==1.2.0",
+    "zope.event==6.2",
+    "zope.interface==8.7"
+  ]
 }
