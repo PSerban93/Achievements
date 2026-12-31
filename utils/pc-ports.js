@@ -222,7 +222,7 @@ async function generateConfig(game, configsDir, options = {}) {
     pc_port_game: GAME_ID, pc_port_install_root: game.installRoot, pc_port_progress_file: game.progressFile,
     pc_port_portable: game.portable, pc_port_metadata_source: "local-ladxhd", save_path: game.progressFile,
     process_name: previous.process_name || game.executable, executable: previous.executable || path.join(game.installRoot, game.executable),
-    language: previous.language || "english" };
+    ...(previous.language ? { language: previous.language } : {}) };
   options.onProgress?.({ phase: "finalizingConfig", percent: 90, appid: game.appid, itemName: game.title });
   const configUpdated = changedWrite(path.join(configsDir, `${name}.json`), data);
   logger.info("pcports:schema:ready", { appid: game.appid, config: name, count: schema.length,

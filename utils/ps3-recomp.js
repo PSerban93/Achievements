@@ -333,7 +333,7 @@ async function generateConfigImpl(game, configsDir, options = {}) {
     ps3_recomp_install_root: game.installRoot, ...progressConfig(game, previous), executable: previous.executable || (!game.launch?.requiresEnvironment ? game.launch?.executable : "") || "",
     process_name: previous.process_name || (game.launch?.executable ? path.basename(game.launch.executable) : ""),
     arguments: previous.arguments ?? (game.launch?.fromRecompLauncher && !game.launch.requiresEnvironment ? launcherInstallation.quoteArguments(game.launch.arguments) : ""),
-    ...(game.launch?.fromRecompLauncher && !existing ? { working_directory: game.launch.cwd } : {}), language: previous.language || "english" };
+    ...(game.launch?.fromRecompLauncher && !existing ? { working_directory: game.launch.cwd } : {}), ...(previous.language ? { language: previous.language } : {}) };
   if (!existing && !game.launch?.fromRecompLauncher) await require("./game-executable-finder").autoFindExecutable(config);
   cancel(); options.onProgress?.({ phase: "finalizingConfig", percent: 90, appid: game.appid, itemName: game.title });
   const configUpdated = changedWrite(path.join(configsDir, `${name}.json`), config);

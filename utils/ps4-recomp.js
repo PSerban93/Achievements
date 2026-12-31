@@ -484,7 +484,7 @@ async function generateConfig(game, configsDir, options = {}) {
     executable: previous.executable || (!previousEntry || game.port !== "generic" || game.sourceDeclared || game.runtimeFromLauncher ? (game.executable ? path.join(game.installRoot, game.executable) : "") : ""),
     arguments: launchArguments(previous.arguments ?? game.defaultArguments ?? (game.hasRunner === false ? "" : undefined), game.port),
     process_name: updateProcessName ? game.processName : previousEntry && game.port === "generic" ? previous.process_name || "" : previous.process_name && previous.process_name !== "bb-probe.exe" ? previous.process_name :
-      game.processName || previous.process_name || "", language: previous.language || "english" };
+      game.processName || previous.process_name || "", ...(previous.language ? { language: previous.language } : {}) };
   if (declaredRuntime) delete config.ps4_recomp_runtime_executables;
   delete config.ps4_recomp_cache_root;
   if (game.port === "evac") evac.applyLaunch(config, previous, game);

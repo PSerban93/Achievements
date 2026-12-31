@@ -280,7 +280,7 @@ async function generateConfig(game, configsDir, options = {}) {
     ...(content.native ? { native_platinum: true } : {}),
     executable: previous.executable || game.launcherExecutable || path.join(game.launcherRoot, "AmericasLauncher.exe"),
     arguments: previous.executable ? previous.arguments || "" : game.launcherArguments || "",
-    process_name: processNames.length === 1 ? processNames[0] : processNames, language: previous.language || "english" };
+    process_name: processNames.length === 1 ? processNames[0] : processNames, ...(previous.language ? { language: previous.language } : {}) };
   const configUpdated = changedWrite(path.join(configsDir, `${name}.json`), config);
   return { ...config, config, created: !existing, configUpdated, schemaUpdated, schemaDir };
 }
