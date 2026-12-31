@@ -37,7 +37,7 @@ The desktop app opens one private named pipe per widget package (`utils/gamebar-
 This package sends one JSON line per connection, with `protocolVersion: 1`, and gets one line back
 (`utils/gamebar-dashboard.js`):
 
-- `get-library`: every game with its progress, plus the active one.
+- `get-library`: every game with its progress, plus the one being played.
 - `get-game` with `configName`: trophies and artwork of that game.
 
 Both accept `knownRevision` and answer `not-modified` when nothing changed. The widget asks every two

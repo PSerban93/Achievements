@@ -37062,6 +37062,31 @@ function buildGameBarWidgetSnapshot(options = {}) {
 
 // The dashboard widget is a separate package, so it has its own private pipe and
 // can be installed next to the Store widget.
+async function ensureGameBarDashboardCover(configName, storedConfig) {
+  const storage = require("./utils/game-artwork-storage");
+  const config = gameArtworkConfig(storedConfig);
+  const userDataDir = app.getPath("userData");
+  const directory = storage.directory({ userDataDir, config });
+  const current = storage.existingAt(directory, storage.basename(config, "cover"));
+  // Xbox 360 marketplace covers are tiny; replace them when Quiver has a better one.
+  const force =
+    !!current &&
+    !storage.protectedPath(directory, "cover") &&
+    storage.selection(directory, "cover")?.source !== "quiver-launcher" &&
+    !!require("./utils/quiver-launcher-artwork").coverFile(config) &&
+    nativeImage.createFromPath(current).getSize().width < 400;
+  if (current && !force) return false;
+  const file = resolveConfigJsonPath(configsDir, configName);
+  if (!file) return false;
+  const response = await gameArtworkService.ensure(
+    { userDataDir, config, ...artworkConfigLifecycle(file) },
+    { type: "cover", force },
+  );
+  if (response.cancelled) return null;
+  const result = response.results?.[0];
+  return result?.ok === true && result.existing !== true;
+}
+
 function createGameBarDashboardBridge() {
   const {
     createDashboard,
@@ -37112,7 +37137,12 @@ function createGameBarDashboardBridge() {
     normalizeEarnedTime: normalizeGameBarWidgetEarnedTime,
     normalizePlatform: (config) => normalizePlatform(integrationPlatform(config)),
     getPreferences: () => cachedPreferences,
-    getActiveConfigName: () => sanitizeOptionalConfigName(selectedConfig),
+    // The game being played, not the one selected in the main window.
+    getRunningConfigName: () =>
+      sanitizeOptionalConfigName(
+        detectedConfigName || [...activePlaytimeConfigs].at(-1),
+      ),
+    ensureCover: ensureGameBarDashboardCover,
     getGeneration: () => gameBarWidgetSnapshotGeneration,
     logger: gameBarWidgetLogger,
   });

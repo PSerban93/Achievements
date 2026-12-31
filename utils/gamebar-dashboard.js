@@ -12,6 +12,7 @@ const DASHBOARD_WIDGET_PACKAGE_FAMILY_NAME =
 const CACHE_FOLDER = "dashboard-cache";
 const LIBRARY_TTL_MS = 60 * 1000;
 const GAME_TTL_MS = 15 * 1000;
+const COVER_RETRY_MS = 6 * 60 * 60 * 1000;
 const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
 const UNUSED_IMAGE_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".ico"]);
@@ -53,6 +54,15 @@ function trophyGrade(achievement, rarityPercent, preferences) {
   return { grade: tier, gradeSource: source };
 }
 
+// Xbox 360 ports create their progress file with the first unlock. Until then the
+// game has no summary, although its achievements are already known.
+async function untouchedGame(config) {
+  const profiles = Object.values(config.x360_recomp_progress || {});
+  if (!config.config_path || !profiles.length || profiles.some((entry) => entry?.format !== "pending")) return null;
+  const schema = JSON.parse(await fs.promises.readFile(path.join(config.config_path, "achievements.json"), "utf8"));
+  return Array.isArray(schema) ? { platform: config.platform, unlocked: 0, total: schema.length } : null;
+}
+
 async function mapLimit(items, limit, worker) {
   const output = new Array(items.length);
   let next = 0;
@@ -67,11 +77,11 @@ function createDashboard(options) {
     localStateDirectory, configsDir, listConfigNames, getSummary, readPresentation,
     getArtwork, getCoverPath, resolveIcon, getRarity, getPlaytime, getPlaytimeTotals,
     localize, resolveLanguage, normalizeEarnedTime, normalizePlatform, getPreferences,
-    getActiveConfigName, getGeneration, logger = null, now = Date.now,
+    getRunningConfigName, ensureCover, getGeneration, logger = null, now = Date.now,
   } = options;
   const cacheDirectory = path.join(localStateDirectory, CACHE_FOLDER);
   let library = null, libraryBuild = null, lastCleanup = 0;
-  const games = new Map(), usedImages = new Map();
+  const games = new Map(), usedImages = new Map(), coverAttempts = new Map();
 
   // The sandboxed widget can only open files inside its own LocalState.
   async function stageImage(file) {
@@ -113,15 +123,30 @@ function createDashboard(options) {
     });
   }
 
+  // Achievements normally downloads a cover when its own window shows the game.
+  function requestCover(name, config) {
+    if (now() - (coverAttempts.get(name) ?? -Infinity) < COVER_RETRY_MS) return;
+    coverAttempts.set(name, now());
+    Promise.resolve().then(() => ensureCover(name, config)).then((saved) => {
+      // null: the config changed meanwhile, so the next refresh tries again.
+      if (saved === null) coverAttempts.delete(name);
+      if (!saved) return;
+      if (library) library.builtAt = 0;
+      games.delete(name);
+    }).catch((error) => logger?.warn?.("gamebar-dashboard:cover-failed", { configName: name, error: error.message }));
+  }
+
   async function buildLibrary() {
     const [names, summary] = await Promise.all([listConfigNames(), getSummary()]);
     const playtimes = getPlaytimeTotals();
     const rows = await mapLimit([...names], 6, async (name) => {
-      const entry = summary?.entries?.[name];
-      if (!(Number(entry?.total) > 0)) return null;
+      let entry = summary?.entries?.[name];
       try {
         const config = JSON.parse(await fs.promises.readFile(path.join(configsDir, `${name}.json`), "utf8"));
+        if (!(Number(entry?.total) > 0)) entry = await untouchedGame(config);
+        if (!(Number(entry?.total) > 0)) return null;
         const playtime = playtimes?.[name] || {};
+        requestCover(name, config);
         const total = Number(entry.total), unlocked = Math.min(total, Number(entry.unlocked) || 0);
         return {
           configName: name,
@@ -148,7 +173,7 @@ function createDashboard(options) {
       await libraryBuild;
     }
     const preferences = getPreferences() || {};
-    const payload = { activeConfigName: getActiveConfigName() || null,
+    const payload = { activeConfigName: getRunningConfigName() || null,
       language: String(preferences.uiLanguage || preferences.language || "english"), games: library.games };
     const revision = hash(JSON.stringify(payload));
     return revision === knownRevision

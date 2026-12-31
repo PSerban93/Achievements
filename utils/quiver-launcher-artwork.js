@@ -1,0 +1,52 @@
+"use strict";
+
+// Read-only: covers that Quiver Launcher has already saved for the ports it installed.
+const crypto = require("crypto");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+
+const EXTENSIONS = [".webp", ".png", ".jpg", ".jpeg"];
+const ROOT_FIELDS = ["ps4_recomp_install_root", "ps3_recomp_install_root",
+  "x360_recomp_install_root", "pc_port_install_root", "working_directory"];
+const cache = new Map();
+
+function dataDirectory() {
+  const base = process.platform === "win32" ? process.env.APPDATA
+    : process.platform === "darwin" ? path.join(os.homedir(), "Library", "Application Support")
+      : process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local", "share");
+  return base ? path.join(base, "com.quiverlauncher.app") : "";
+}
+
+function readJson(file) {
+  try {
+    const stat = fs.statSync(file), stamp = `${stat.size}:${stat.mtimeMs}`;
+    if (cache.get(file)?.stamp === stamp) return cache.get(file).value;
+    if (!stat.isFile() || stat.size > 32 * 1024 * 1024) return {};
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    const value = parsed && typeof parsed === "object" ? parsed : {};
+    cache.set(file, { stamp, value });
+    return value;
+  } catch { return {}; }
+}
+
+const folderKey = (value) => {
+  const resolved = path.resolve(value);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+};
+
+function coverFile(config, directory = dataDirectory()) {
+  const roots = new Set(ROOT_FIELDS.map((field) => config?.[field])
+    .filter((value) => typeof value === "string" && path.isAbsolute(value)).map(folderKey));
+  if (!directory || !roots.size) return "";
+  const match = Object.entries(readJson(path.join(directory, "installs.json"))).find(([, install]) =>
+    typeof install?.dir === "string" && path.isAbsolute(install.dir) && roots.has(folderKey(install.dir)));
+  const url = match && readJson(path.join(directory, "catalog.json"))[match[0]]?.libraryArt?.capsule;
+  if (typeof url !== "string" || !url) return "";
+  // Quiver names each saved image after the hash of its address.
+  const base = `lib-${crypto.createHash("sha256").update(url).digest("hex").slice(0, 32)}`;
+  return EXTENSIONS.map((extension) => path.join(directory, "library-art", base + extension))
+    .find((file) => { try { return fs.statSync(file).size > 0; } catch { return false; } }) || "";
+}
+
+module.exports = { coverFile };

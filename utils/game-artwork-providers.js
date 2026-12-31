@@ -6,6 +6,7 @@ const identities = require("./game-presentation-sources"), metadata = require(".
 const nameLookup = require("./game-presentation-search");
 const storage = require("./game-artwork-storage");
 const DEFINITIONS = [
+  ["quiver-launcher", "Quiver Launcher", ["cover"]],
   ["metadata", "Saved Product Artwork", storage.TYPES],
   ["steam-cache", "Steam Library Cache", ["cover", "header"]],
   ["steam-product", "Steam Product Assets", storage.TYPES],
@@ -26,6 +27,7 @@ function list(config, type = "all") {
   const platform = integrationPlatform(config), steam = identities.steamId(config);
   const saved = metadata.read({ config }), savedArtwork = saved?.artwork || {};
   const eligible = id => {
+    if (id === "quiver-launcher") return !!require("./quiver-launcher-artwork").coverFile(config);
     if (id === "metadata") return type === "all" ? storage.TYPES.some(kind => savedArtwork[kind]) : !!savedArtwork[type];
     if (id === "steam-cache") return platform === "steam-official" && !!config.save_path;
     if (["steam-product", "steam-cdn", "steam-store", "steamdb"].includes(id)) return !!steam;
@@ -57,6 +59,7 @@ function createProviders(options = {}) {
     const artwork = data => {
       const value = data?.artwork?.[type]; return value ? [value] : [];
     };
+    if (provider === "quiver-launcher") return [{ file: require("./quiver-launcher-artwork").coverFile(config) }].filter(item => item.file);
     const native = metadata.read({ config, userDataDir });
     if (provider === "metadata") return artwork(native);
     if (provider === "steam-cache") {
