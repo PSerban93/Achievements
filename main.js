@@ -727,6 +727,7 @@ function runProfileBackupWorker(action, payload = {}, options = {}) {
   });
 }
 let gameBarWidgetBridge = null;
+let gameBarDashboardBridge = null;
 const dashboardSummaryPath = path.join(
   path.dirname(preferencesPath),
   "dashboard-summary.json",
@@ -33382,6 +33383,14 @@ app.whenReady().then(async () => {
         error: error?.message || String(error),
       });
     }
+    try {
+      gameBarDashboardBridge = createGameBarDashboardBridge();
+      gameBarDashboardBridge.start();
+    } catch (error) {
+      gameBarWidgetLogger.error("gamebar-dashboard:bridge-start-failed", {
+        error: error?.message || String(error),
+      });
+    }
   }
   initializeNativeWindowsActivationHandler();
   // Load preferences
@@ -37049,6 +37058,73 @@ function buildGameBarWidgetSnapshot(options = {}) {
   const queued = gameBarWidgetSnapshotBuildQueue.catch(() => {}).then(run);
   gameBarWidgetSnapshotBuildQueue = queued.catch(() => {});
   return queued;
+}
+
+// The dashboard widget is a separate package, so it has its own private pipe and
+// can be installed next to the Store widget.
+function createGameBarDashboardBridge() {
+  const {
+    createDashboard,
+    DASHBOARD_WIDGET_PACKAGE_FAMILY_NAME,
+  } = require("./utils/gamebar-dashboard");
+  const ownImage = (file) => (file && file !== ICON_PNG_PATH ? file : "");
+  const artworkFile = (image) =>
+    image?.url ? require("node:url").fileURLToPath(image.url) : "";
+  const dashboard = createDashboard({
+    localStateDirectory: path.join(
+      app.getPath("appData"),
+      "..",
+      "Local",
+      "Packages",
+      DASHBOARD_WIDGET_PACKAGE_FAMILY_NAME,
+      "LocalState",
+    ),
+    configsDir,
+    listConfigNames: listDashboardConfigNames,
+    getSummary: () => dashboardSummaryStore.getSnapshot(),
+    readPresentation: readLocalAchievementPresentation,
+    getArtwork: async (config) => {
+      const { artwork } = await getDashboardPresentation(config);
+      return {
+        hero: artworkFile(artwork?.hero),
+        cover: artworkFile(artwork?.cover),
+      };
+    },
+    getCoverPath: (config) =>
+      ownImage(resolveGameBarWidgetGameImagePath(config)) ||
+      ownImage(resolveLocalGameHeaderPath(config.appid, config.platform)),
+    resolveIcon: (schemaRoot, icon) =>
+      icon ? ownImage(resolveIconAbsolutePath(schemaRoot, icon)) : "",
+    getRarity: (schemaRoot) => {
+      try {
+        return readAchievementPercentagesMap(
+          path.join(schemaRoot, "achievementpercentages.json"),
+        ).map;
+      } catch {
+        return new Map();
+      }
+    },
+    getPlaytime: getPlaytimeInfo,
+    getPlaytimeTotals: getPlaytimeTotalsSnapshot,
+    localize: (value, language) =>
+      value == null ? "" : getSafeLocalizedText(value, language),
+    resolveLanguage: resolveAchievementLanguageForConfig,
+    normalizeEarnedTime: normalizeGameBarWidgetEarnedTime,
+    normalizePlatform: (config) => normalizePlatform(integrationPlatform(config)),
+    getPreferences: () => cachedPreferences,
+    getActiveConfigName: () => sanitizeOptionalConfigName(selectedConfig),
+    getGeneration: () => gameBarWidgetSnapshotGeneration,
+    logger: gameBarWidgetLogger,
+  });
+  return createGameBarWidgetBridge({
+    getSnapshot: async () => ({ status: "error", error: "unsupported-request" }),
+    requestHandlers: {
+      "get-library": dashboard.handle,
+      "get-game": dashboard.handle,
+    },
+    logger: gameBarWidgetLogger,
+    widgetPackageFamilyName: DASHBOARD_WIDGET_PACKAGE_FAMILY_NAME,
+  });
 }
 
 async function buildGameBarWidgetBridgeResponse({
@@ -41711,6 +41787,8 @@ app.on("before-quit", (event) => {
   stopActiveLumaPlayRegistryWatcher();
   gameBarWidgetBridge?.stop?.();
   gameBarWidgetBridge = null;
+  gameBarDashboardBridge?.stop?.();
+  gameBarDashboardBridge = null;
   automaticBackupController?.stop();
   for (const worker of activeProfileBackupWorkers) {
     try {

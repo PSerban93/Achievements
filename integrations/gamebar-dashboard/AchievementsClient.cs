@@ -1,0 +1,96 @@
+using System.IO.Pipes;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace AchievementsDashboard;
+
+public sealed record GameSummary(
+    string ConfigName, string Name, string Platform, int Unlocked, int Total, int Percent,
+    bool Platinum, double LastActivityMs, double PlaytimeMs, string? CoverUri);
+
+public sealed record Library(string? ActiveConfigName, string Language, List<GameSummary> Games);
+
+public sealed record Trophy(
+    string Id, string Name, string Description, bool Concealed, bool Unlocked, double? EarnedTimeMs,
+    double? RarityPercent, double? Progress, double? MaxProgress, string Grade, string GradeSource, string? ImageUri);
+
+public sealed record Game(
+    string ConfigName, string Name, string Platform, string? HeroUri, string? CoverUri,
+    double PlaytimeMs, int Unlocked, int Total, List<Trophy> Achievements);
+
+public sealed record Request(
+    string Type, int ProtocolVersion, string KnownRevision, string ImageCacheDirectory, string ConfigName);
+
+public sealed record Response(string Status, string? Revision, string? Error, Library? Library, Game? Game);
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(Request))]
+[JsonSerializable(typeof(Response))]
+internal sealed partial class ProtocolJson : JsonSerializerContext;
+
+public enum ConnectionState { Ok, AppClosed, AppOutdated }
+
+/// <summary>
+/// Talks to Achievements over the private named pipe that the desktop app creates inside this
+/// package's AppContainer. Every request is one JSON line, answered by one JSON line.
+/// </summary>
+public sealed class AchievementsClient
+{
+    private const string PipeName = @"LOCAL\AchievementsJokerVerseGameBar";
+    private const int MaxResponseBytes = 16 * 1024 * 1024;
+    private readonly SemaphoreSlim _gate = new(1, 1);
+
+    public ConnectionState State { get; private set; } = ConnectionState.Ok;
+
+    public Task<Response?> GetLibraryAsync(string knownRevision, CancellationToken token) =>
+        SendAsync("get-library", "", knownRevision, token);
+
+    public Task<Response?> GetGameAsync(string configName, string knownRevision, CancellationToken token) =>
+        SendAsync("get-game", configName, knownRevision, token);
+
+    private async Task<Response?> SendAsync(string type, string configName, string revision, CancellationToken token)
+    {
+        await _gate.WaitAsync(token);
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(20));
+            using var pipe = new NamedPipeClientStream(".", PipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+            // The server re-creates its pipe between two clients, so allow a short wait.
+            await pipe.ConnectAsync(1500, timeout.Token);
+            var request = JsonSerializer.Serialize(
+                new Request(type, 1, revision, Program.LocalState, configName), ProtocolJson.Default.Request);
+            await pipe.WriteAsync(Encoding.UTF8.GetBytes(request + "\n"), timeout.Token);
+            await pipe.FlushAsync(timeout.Token);
+
+            var response = JsonSerializer.Deserialize(await ReadLineAsync(pipe, timeout.Token), ProtocolJson.Default.Response);
+            State = response?.Error is "unsupported-request" ? ConnectionState.AppOutdated : ConnectionState.Ok;
+            return response is { Status: "ok" or "not-modified" } ? response : null;
+        }
+        catch (Exception error) when (error is IOException or TimeoutException or UnauthorizedAccessException or JsonException
+            || (error is OperationCanceledException && !token.IsCancellationRequested))
+        {
+            if (State != ConnectionState.AppClosed) Program.Log($"{type}: {error.GetType().Name} {error.Message}");
+            State = ConnectionState.AppClosed;
+            return null;
+        }
+        finally { _gate.Release(); }
+    }
+
+    private static async Task<byte[]> ReadLineAsync(Stream stream, CancellationToken token)
+    {
+        using var result = new MemoryStream();
+        var buffer = new byte[64 * 1024];
+        while (true)
+        {
+            var count = await stream.ReadAsync(buffer, token);
+            if (count == 0) break;
+            var end = Array.IndexOf(buffer, (byte)'\n', 0, count);
+            result.Write(buffer, 0, end < 0 ? count : end);
+            if (end >= 0) break;
+            if (result.Length > MaxResponseBytes) throw new IOException("Response too large");
+        }
+        return result.ToArray();
+    }
+}

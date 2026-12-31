@@ -60,7 +60,7 @@ A desktop application built with Electron that monitors running games and displa
 - 🖼️ Game image overlays
 - 📊 Real-time achievement dashboard
 - Steam/Uplay/GOG/Epic emulators, Xbox PC, RetroAchievements, XLiveLessNess, MarkerPatch, MadnessPatch, FINAL FANTASY VII `achievement.dat` and official launcher schema support (auto-detected where possible)
-- PS4 Recomp trophy tracking for compatible Bloodborne, Uncharted: The Nathan Drake Collection, God of War III Remastered, MediEvil and CTR Nitro-Fueled ports ([setup and requirements](#ps4-recomp-support))
+- PS4 Recomp trophy tracking for compatible Bloodborne, Uncharted: The Nathan Drake Collection, God of War III Remastered, Shadow of the Colossus, MediEvil and CTR Nitro-Fueled ports ([setup and requirements](#ps4-recomp-support))
 
 **Operating systems:** Windows x64, Linux x64 (including Bazzite and SteamOS), and macOS 13 or later on Intel/Apple Silicon. Available launchers, capture methods, shortcuts and startup integration depend on the operating system. See [Linux & Steam Deck](#linux--steam-deck), [macOS](#macos-experimental) and [Build from source](#build-from-source).
 
@@ -94,6 +94,7 @@ A desktop application built with Electron that monitors running games and displa
   - Animated presets, a native Windows preset, and native Xbox Game Bar notifications through the optional Game Bar Widget [Achievements Overlay by JokerVerse]
   - Game Bar delivery supports achievement unlock, rarity/platinum metadata, click navigation, and textual progress (`current / maximum • percentage`)
   - The Game Bar companion is optional; when it is not installed or connected, the Electron application remains independent and uses the configured fallback
+  - An additional, locally built [Game Bar dashboard](integrations/gamebar-dashboard/README.md) shows the whole library with controller navigation and trophy details; it can be installed next to the companion above
   - Optional Trophy Mode classifies unlocks as Gold below 20% rarity, Silver from 20% to below 50%, and Bronze from 50% upward; completing every achievement keeps the dedicated Platinum notification profile
   - RPCS3, ShadPS4, KytyPS5 and PS4 Recomp notifications keep their platform preset, sound, position and timing regardless of Trophy Mode, retaining native trophy grades alongside available rarity percentages. Platinum keeps its dedicated notification profile. Xenia and other platforms follow the Trophy Mode preference. Emulator notification tests use demonstration percentages.
   - Trophy Mode shows the tier color around achievement icons in notifications, the main achievement table, and the overlay; Bronze/Silver/Gold notifications use the Rare profile
@@ -703,6 +704,8 @@ Steam Official updates progress silently for achievements unlocked more than **2
 2. Install the supported [Larp achievements mod](https://github.com/Sumo1433/larp-achievements) in that runner's `mods` folder. Achievements checks the mod and game build; it does not install or run the mod itself.
 3. Add the folder containing `AmericasLauncher.exe` in **Settings → Folders & Platforms**, then **Rescan** if needed. The game and runner may be installed elsewhere. An incompatible/missing mod or incomplete launcher setup is reported instead of creating an unusable config.
 4. A **PC Ports** config is generated with the mod's 54 achievement definitions and icons extracted locally from the verified DLL. The supported game is currently **Grand Theft Auto VI**; other Larp games/mod builds require a verified definition pack.
+
+**WingVIn** also works without the mod: add its folder (the one containing `WingVIn.exe`). Achievements reads the selected profile from WingVIn's settings and its `state/achievements.json`, and uses the bundled Grand Theft Auto VI definitions. The game runs inside the launcher's process, so playtime also counts the time the launcher is open.
 5. Launch the game through its configured runner and load your save. The default progress source is `%LOCALAPPDATA%/victory/Achievements/progress.txt`; a configured `VICTORY_ACH_DIR` is respected. You do not need to add the progress directory separately.
 
 Progress already present when monitoring starts is loaded silently. If the progress file is created later, new unlocks are notified without an initial blocking period. Temporary file replacement, missing files and incomplete writes do not clear earned achievements. Rescanning the same source reuses its config and enriched schema.
@@ -782,7 +785,7 @@ Declared game paths in JSON, INI or TOML settings and save-file patterns are sup
 <details>
 <summary><strong>PS3 Recomp</strong></summary>
 
-Add the built port installation folder in **Settings → Folders & Platforms**. Ports using the PS3Recomp trophy JSON format are supported when their launcher/project configuration locates the original game data. Trophy names and icons are extracted locally from `TROPHY.TRP`; RPCS3 is not required. Keep the original game data available for the first import. Use **Folders → Rescan** to rebuild a schema. Notification settings are under **PS3 Recomp Notification**.
+Add the built port installation folder in **Settings → Folders & Platforms**. Ports using the PS3Recomp trophy JSON format are supported when their launcher/project configuration locates the original game data. Trophy names and icons are extracted locally from `TROPHY.TRP`; RPCS3 is not required. Keep the original game data available for the first import. Use **Folders → Rescan** to rebuild a schema. Notification settings are under **PS3 Recomp Notification**. Ports that keep their virtual disk elsewhere are supported through the `vfs` and `hdd0` paths in their settings file.
 
 </details>
 
@@ -794,7 +797,7 @@ Add the built port installation folder in **Settings → Folders & Platforms**. 
 1. Install the port and the game data required by that port.
 2. Select the original game folder in the port's launcher. If you use a custom save folder, configure it there too; Achievements follows the launcher's saved location.
 3. Add the port's installation folder in **Settings → Folders & Platforms**. Its launcher settings or runner must identify the original game and save locations; adding only the original game dump is insufficient. Compatible packaged PyInstaller launchers are also detected without separate Python source files or a Python installation.
-4. Use **Folders → Rescan** if import does not start. Once the required trophy data is available, the config selector and Dashboard show the imported game under **PS4 Recomp**, with its trophy list and trophy icons.
+4. Use **Folders → Rescan** if import does not start. Once the required trophy data is available, the config selector and Dashboard show the imported game under **PS4 Recomp**, with its trophy list and trophy icons. God of War III builds that live in a `_rehooked_` folder inside the game dump are detected from the game folder itself.
 5. Configure **PS4 Recomp Notification** in the Notifications tab: preset or SAN preset, sound, position, scale and duration. Native Bronze/Silver/Gold grades are preserved. Games with a native Platinum use the dedicated Platinum notification settings; trophy lists without Platinum use the generic completion notification at 100%.
 6. Start the game through its port launcher and unlock a trophy. Achievements reads the port's saved unlocks or unlock log to update progress and show notifications. Keep logging enabled for ports that only record unlocks in logs.
 
