@@ -210,7 +210,7 @@ function settingsCandidates(root, launchers, hints = []) {
   for (const relative of ["", "data", "user", "launcher"]) {
     const folder = path.join(root, relative);
     if (!directory(folder)) continue;
-    const names = fs.readdirSync(folder).filter((name) => /^(?:settings|launcher)\.(?:json|ini)$/i.test(name) || /\.ini$/i.test(name)).sort();
+    const names = fs.readdirSync(folder).filter((name) => /^(?:settings|launcher|launcher_settings)\.(?:json|ini)$/i.test(name) || /\.ini$/i.test(name)).sort();
     if (names.length > 128) throw new Error("PS4 Recomp settings directory exceeds its discovery limit");
     for (const name of names) {
       const file = path.join(folder, name);
@@ -360,7 +360,7 @@ function resolveLegacy(root, { identity, collection, hints = [], packageOwner })
     .some((relative) => regular(path.join(root, relative)));
   const nativeLayout = directory(path.join(root, "game", "prepared")) && directory(path.join(root, "game", "image"));
   const nativeCandidate = ["bin", "data", "logs"].some((name) => directory(path.join(root, name))) &&
-    ["launcher.ini", "launcher.json", "settings.json", "user/launcher.ini"].some((name) => {
+    ["launcher.ini", "launcher.json", "settings.json", "user/launcher.ini", "user/launcher_settings.json"].some((name) => {
       try { const candidate = gamePath(readSettings(path.join(root, name)), root); return candidate && !!identity(candidate).ps4_recomp_title_id; }
       catch { return false; }
     });

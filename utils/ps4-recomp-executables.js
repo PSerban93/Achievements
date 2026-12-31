@@ -82,6 +82,8 @@ function literalRuntime(root, source) {
 function discover(root, port, { titleId = "", legacyProcessName = "", declaredRuntime = "" } = {}) {
   if (port.port === "lantern") return { executable: port.launcher || "", defaultArguments: port.lanternArguments,
     processName: path.basename(port.lanternRuntime), runtimeExecutable: port.lanternRuntime };
+  if (port.dedicatedRuntime) return { executable: port.launcher, defaultArguments: "",
+    processName: path.basename(port.dedicatedRuntime), runtimeExecutable: port.dedicatedRuntime };
   if (port.recompLauncherExecutable || port.recompSourceRuntime || port.sourceContractContext) {
     const launcher = require("./recomp-launcher-installation");
     return { executable: port.recompLauncherCanLaunch ? path.relative(root, port.recompLauncherExecutable) : "",

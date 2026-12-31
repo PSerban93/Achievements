@@ -7,7 +7,7 @@ function watchConfig(config, callbacks = {}) {
   if (!state.isConfig(config)) throw new Error("Invalid Larp watch configuration");
   const target = state.progressPath(config), directory = path.dirname(target);
   const native = require("./larp-native-achievements").native(config);
-  const targets = native ? [target, path.join(directory, "achievements.txt")] : [target];
+  const targets = native && !require("./larp-native-achievements").wingvin(config) ? [target, path.join(directory, "achievements.txt")] : [target];
   let closed = false, closing = false, operation = Promise.resolve(), closePromise, contextTimer;
   let known = callbacks.getCached?.() || {};
   config.__pcPortsClosed = false;

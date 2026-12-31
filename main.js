@@ -34873,7 +34873,7 @@ function normalizeProcessCmdLine(proc) {
 }
 
 function getConfigProcessArgTokens(configData) {
-  if (require("./utils/larp-achievements").isConfig(configData)) return [configData.pc_port_game_executable].filter(Boolean);
+  if (require("./utils/larp-achievements").isConfig(configData)) return require("./utils/larp-achievements").processArguments(configData);
   if (normalizePlatform(configData?.platform) === "ps3recomp") return configData.executable ? [configData.executable.toLowerCase()] : [];
   if (!configData || typeof configData !== "object") return [];
   if (Array.isArray(configData.__processArgsTokens)) {

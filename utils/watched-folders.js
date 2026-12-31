@@ -11772,7 +11772,7 @@ module.exports = function makeWatchedFolders({
       for (const meta of metas) for (const file of meta.ps3_recomp_settings_files || []) addPath(file, true);
     } else if (platform === "pcports") {
       if (require("./larp-achievements").isLauncherRoot(rootPath)) {
-        for (const name of ["AmericasLauncher.exe", "vodka-launcher.exe", "larp-launcher.exe", "launcher-config.json", "vodka-portable.txt", "lmb.toml", "bin/version.json", "recomplauncher.json"]) addPath(path.join(rootPath, name), true);
+        for (const name of ["AmericasLauncher.exe", "vodka-launcher.exe", "larp-launcher.exe", "WingVIn.exe", "config.toml", "gui.json", "launcher-config.json", "vodka-portable.txt", "lmb.toml", "bin/version.json", "recomplauncher.json"]) addPath(path.join(rootPath, name), true);
         for (const game of games) for (const file of game.identityFiles || []) addPath(file, true);
       }
       for (const relative of ["Data/Languages", "Mods/Languages", "Data/Achievements"]) {
@@ -16388,7 +16388,7 @@ module.exports = function makeWatchedFolders({
       opts.dedicatedInstallation,
     );
     const larpSettingsStates = require("./larp-achievements").isLauncherRoot(root)
-      ? new Map(["lmb.toml", "launcher-config.json"].map(name => {
+      ? new Map(["lmb.toml", "launcher-config.json", "config.toml", "gui.json"].map(name => {
           const file = path.join(root, name);
           return [normalizePrefPath(file), JSON.stringify(require("./larp-launcher-contexts").identityFileState(file))];
         })) : new Map();

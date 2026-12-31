@@ -106,20 +106,21 @@ function acceptsIdentity(context, id) {
   return (!context.titleId || context.titleId === normalized) &&
     (!context.expectedIds?.length || context.expectedIds.includes(normalized));
 }
-function configPath(file, cfg, options) {
+function configPath(file, cfg, options) { return configValue(file, cfg.format, cfg.game_path, options); }
+function configValue(file, format, key, options) {
   if (!regular(file, options)) return undefined;
   const stat = fs.statSync(file);
   if (stat.size > 2 * 1024 * 1024) throw new Error("RecompLauncher path configuration exceeds size limit");
   let values;
-  if (cfg.format === "json") values = json(file, options);
+  if (format === "json") values = json(file, options);
   else {
     const text = fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "");
-    if (cfg.format === "toml") values = require("smol-toml").parse(text);
-    else if (cfg.format === "ini") values = require("ini").parse(text);
+    if (format === "toml") values = require("smol-toml").parse(text);
+    else if (format === "ini") values = require("ini").parse(text);
     else return undefined;
   }
   // Some INI writers use a literal dotted key, others a section/key pair.
-  const name = String(cfg.game_path);
+  const name = String(key);
   if (Object.hasOwn(values, name)) return values[name];
   return name.split(/[/.]/).reduce((v, k) => object(v) && Object.hasOwn(v, k) ? v[k] : undefined, values);
 }
@@ -294,9 +295,22 @@ function read(root, options = {}) {
             configFiles.push(file); break;
           }
         }
+        // Settings files without a declared game path still belong to this
+        // installation. Adapters may read their own platform's literal keys.
+        const configs = [];
+        for (const cfg of list(profile.config)) if (object(cfg) && !cfg.game_path) {
+          for (const item of list(cfg.file)) {
+            if (typeof item !== "string" && (!object(item) || item.if && !fs.existsSync(resolve(item.if)))) continue;
+            const file = resolve(typeof item === "string" ? item : item.path);
+            if (file && regular(file, options)) configs.push({ file, format: cfg.format });
+            // A satisfied condition selects this layout (for example portable
+            // mode), even before its file exists. Never use another copy's.
+            if (file && (regular(file, options) || item.if)) break;
+          }
+        }
         for (const kind of Object.keys(paths)) paths[kind] = unique(paths[kind]);
         const declaredId = game?.title_id || profile.title_id || "";
-        result.contexts.push({ root, gameKey: game?.id || "", executable: program, cwd: root, args, env, paths, saves,
+        result.contexts.push({ root, gameKey: game?.id || "", executable: program, cwd: root, args, env, paths, saves, configs,
           titleId: typeof declaredId === "string" ? declaredId.toUpperCase().replace(/^0X/, "") : "",
           expectedIds: list(mainInput?.check?.ids).filter(id => typeof id === "string").map(id => id.toUpperCase().replace(/^0X/, "")),
           files: [...result.files, ...configFiles], dataRoot: vars.data, launchComplete });
@@ -350,5 +364,5 @@ function matchesSelector(command, selector) {
       paths.every(file => actual[kind].some(found => same(file, found))));
   } catch { return false; }
 }
-module.exports = { NAME, read, gameDirectories, allowed, executable, regular, same, inside, quoteArguments, processSelector, matchesSelector,
+module.exports = { configValue, NAME, read, gameDirectories, allowed, executable, regular, same, inside, quoteArguments, processSelector, matchesSelector,
   saveSource, sourceMatches, progressSources, acceptsIdentity };
