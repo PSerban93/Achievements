@@ -6,6 +6,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const PAGE_TITLE = "Achievements Dashboard";
+const PAGE_ADDRESS = "achievements-dashboard:open";
 const PAGE_EXECUTABLE = "achievementsdashboard.exe";
 // Full-screen windows that are never the game.
 const NOT_A_GAME = new Set([
@@ -19,11 +20,15 @@ const START_GRACE_MS = 5000;
 // Game Bar hands the input back to the previous window while it closes, a moment after the page
 // appeared: the page counts as open only once it has stayed in front for this long.
 const SETTLE_MS = 1500;
+// A page opened from Game Bar can stay hidden, without content, until something else opens it again.
+const HIDDEN_MS = 200;
+const REOPEN_MS = 800;
+const REPORT_MS = 600;
 
 function loadNative() {
   const k = require("koffi");
   const user32 = k.load("user32.dll"), kernel32 = k.load("kernel32.dll");
-  const ole32 = k.load("ole32.dll"), dwmapi = k.load("dwmapi.dll");
+  const ole32 = k.load("ole32.dll"), dwmapi = k.load("dwmapi.dll"), shell32 = k.load("shell32.dll");
   const f = {
     foreground: user32.func("intptr_t __stdcall GetForegroundWindow()"),
     top: user32.func("intptr_t __stdcall GetTopWindow(intptr_t parent)"),
@@ -47,6 +52,7 @@ function loadNative() {
     open: kernel32.func("intptr_t __stdcall OpenProcess(uint32_t access, int inherit, uint32_t pid)"),
     close: kernel32.func("int __stdcall CloseHandle(intptr_t handle)"),
     image: kernel32.func("int __stdcall QueryFullProcessImageNameW(intptr_t process, uint32_t flags, _Out_ uint16_t *text, _Inout_ uint32_t *size)"),
+    execute: shell32.func("intptr_t __stdcall ShellExecuteW(intptr_t owner, str16 verb, str16 file, str16 parameters, str16 directory, int show)"),
     init: ole32.func("int __stdcall CoInitializeEx(void *reserved, uint32_t mode)"),
     create: ole32.func("int __stdcall CoCreateInstance(const uint8_t *id, void *outer, uint32_t context, const uint8_t *iid, _Out_ void **result)"),
   };
@@ -183,6 +189,11 @@ function loadNative() {
       f.mouse(0, 0, 0, 0, 0);
       if (!shown(window) || !f.setForeground(window)) f.switchTo(window, 1);
     },
+    // The page is already running: opening its address again only makes Windows show it.
+    reopenPage: () => {
+      f.mouse(0, 0, 0, 0, 0);
+      return Number(f.execute(0, "open", PAGE_ADDRESS, null, null, 1)) > 32;
+    },
     // Game Bar has no call that opens it from outside: use its own shortcut, Win+G.
     pressGameBar: () => {
       f.key(0x5B, 0, 0, 0); f.key(0x47, 0, 0, 0);
@@ -208,6 +219,8 @@ function createDashboardOverlay({ stateFile, logger = null, native = null, platf
   let api = native, timer = null, page = 0, startedAt = 0, raised = false;
   let opening = false; // The user has just opened the page and it is not steadily in front yet.
   let inFrontSince = 0, seen = false;
+  let reopenAt = 0; // When a page that is still hidden is opened again.
+  let reopened = -Infinity; // When this module last did so: the page then reports as if the user had.
   let muted = readState(); // The program this module silenced, kept on disk: Windows remembers the mute.
   let searched = false;
 
@@ -270,7 +283,14 @@ function createDashboardOverlay({ stateFile, logger = null, native = null, platf
         silence();
       } else if (opening) {
         seen = false;
-        if (page) api.bringToFront(page);
+        if (page && !api.isShown(page)) {
+          reopenAt ||= now() + HIDDEN_MS;
+          if (now() >= reopenAt) {
+            reopenAt = now() + REOPEN_MS;
+            reopened = now();
+            log("info", "dashboard-overlay:reopened", { ok: api.reopenPage() });
+          }
+        } else if (page) api.bringToFront(page);
       } else if (!page || !api.isShown(page)) {
         finish();
       } else {
@@ -308,7 +328,12 @@ function createDashboardOverlay({ stateFile, logger = null, native = null, platf
     show({ open = false } = {}) {
       if (platform !== "win32") return { status: "ok" };
       api ||= loadNative();
-      if (open) { opening = true; seen = false; startedAt = now(); }
+      if (open && now() - reopened < REPORT_MS) open = opening;
+      if (open) {
+        if (!opening) { startedAt = now(); reopenAt = 0; }
+        opening = true;
+        seen = false;
+      }
       if (timer) { if (open) tick(); return { status: "ok" }; }
       timer = setInterval(tick, pollMs);
       timer.unref?.();
