@@ -36,7 +36,7 @@ another window gives the sound back. Games in *exclusive* full screen may still 
 | Page | Controller | Keyboard |
 | --- | --- | --- |
 | Everywhere | D-pad / left stick, **A** open, **B** back | Arrows, Enter, Esc |
-| First page | **Y** sounds on or off, **R3** full screen | M, F11 |
+| First page | **Y** music and sounds, sounds only, or nothing, **R3** full screen | M, F11 |
 | Trophies | **X** or triggers filter, **Y** sort | F, O |
 | Details | Left / right previous and next, **A** reveals a hidden trophy, **R3** full screen | Arrows, Enter, F11 |
 
@@ -46,7 +46,8 @@ The bumpers are not used because Game Bar switches widgets with them.
 
 Many games ship the same image for locked and earned trophies, so the dashboard draws the state itself: earned ones are in
 colour with a tick, locked ones are grey with a padlock. Animations follow the Windows setting. The sounds in
-`Assets/Sounds` are original, made for this project, and play only while the dashboard is visible.
+`Assets/Sounds` are original, made for this project, and play only while the dashboard is visible. The background music
+plays only in full screen, where the game is silent.
 
 ## Protocol
 

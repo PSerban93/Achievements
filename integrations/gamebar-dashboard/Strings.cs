@@ -28,7 +28,7 @@ public sealed class Strings
         ["open"] = ("Open", "Apri"), ["back"] = ("Back", "Indietro"), ["filter"] = ("Filter", "Filtro"), ["order"] = ("Sort", "Ordina"),
         ["browse"] = ("Previous / next", "Precedente / successivo"), ["reveal"] = ("Reveal", "Rivela"),
         ["full-screen"] = ("Full screen", "Schermo intero"), ["game-bar"] = ("Game Bar", "Game Bar"),
-        ["sound-on"] = ("Sound on", "Suoni attivi"), ["sound-off"] = ("Sound off", "Suoni spenti"),
+        ["sound-music"] = ("Music and sounds", "Musica e suoni"), ["sound-on"] = ("Sounds only", "Solo suoni"), ["sound-off"] = ("Sound off", "Suoni spenti"),
         ["loading"] = ("Loading your trophies…", "Carico i tuoi trofei…"),
         ["closed"] = ("Achievements is not running", "Achievements non è aperto"),
         ["closed-text"] = ("Start the app: this page connects by itself.", "Avvia l'app: questa pagina si collega da sola."),

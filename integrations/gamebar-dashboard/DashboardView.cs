@@ -178,7 +178,7 @@ public sealed partial class DashboardView : UserControl
         if (_openGame != target.ConfigName)
         {
             HideDetail();
-            OpenGame(target.ConfigName);
+            OpenGame(target.ConfigName, silent: true);
             return;
         }
         if (target.TrophyId.Length > 0) _filter = 0;
@@ -213,7 +213,15 @@ public sealed partial class DashboardView : UserControl
     {
         if (value == _fullScreen) return;
         _fullScreen = value;
+        if (value) _sounds.AllowMusic();
         ShowHints();
+    }
+
+    /// <summary>Called before the window closes, so that neither the picture nor the sound is cut.</summary>
+    public async Task LeaveAsync()
+    {
+        Motion.Leave(this, 220);
+        await Task.WhenAll(_sounds.QuietAsync(), Task.Delay(Motion.Enabled ? 220 : 0));
     }
 
     public void SetBackdropOpacity(double opacity) => Find<Grid>("Backdrop").Opacity = opacity;
@@ -389,9 +397,9 @@ public sealed partial class DashboardView : UserControl
 
     // ---- Trophies of a game --------------------------------------------------------------------
 
-    private async void OpenGame(string configName)
+    private async void OpenGame(string configName, bool silent = false)
     {
-        _sounds.Play(Sound.Open);
+        if (!silent) _sounds.Play(Sound.Open);
         _openGame = configName;
         _entering = true;
         _filter = _sort = 0;
@@ -481,7 +489,7 @@ public sealed partial class DashboardView : UserControl
         {
             _target = null;
             var index = _rows.FindIndex(trophy => trophy.Id == target.TrophyId);
-            if (index >= 0) { OpenDetail(index); return; }
+            if (index >= 0) { OpenDetail(index, silent: true); return; }
             _fromNotification = false;
             if (_detail >= 0) { HideDetail(); ShowHints(); FocusItem(list, position); }
         }
@@ -568,10 +576,10 @@ public sealed partial class DashboardView : UserControl
 
     // ---- Trophy details ------------------------------------------------------------------------
 
-    private void OpenDetail(int index)
+    private void OpenDetail(int index, bool silent = false)
     {
         if (index < 0 || index >= _rows.Count) return;
-        _sounds.Play(Sound.Open);
+        if (!silent) _sounds.Play(Sound.Open);
         _detail = index;
         ShowDetail();
         var detail = Find<Grid>("Detail");
@@ -701,7 +709,7 @@ public sealed partial class DashboardView : UserControl
     {
         _moved = IsDirection(key) || key is VirtualKey.Left or VirtualKey.Right or VirtualKey.GamepadDPadLeft or VirtualKey.GamepadDPadRight
             or VirtualKey.GamepadLeftThumbstickLeft or VirtualKey.GamepadLeftThumbstickRight;
-        if (key is VirtualKey.GamepadRightThumbstickButton or VirtualKey.F11) { _sounds.Play(Sound.Open); FullScreenRequested?.Invoke(); return true; }
+        if (key is VirtualKey.GamepadRightThumbstickButton or VirtualKey.F11) { _sounds.Play(_fullScreen ? Sound.Back : Sound.Open); FullScreenRequested?.Invoke(); return true; }
         if (_detail >= 0)
         {
             switch (key)
@@ -767,7 +775,7 @@ public sealed partial class DashboardView : UserControl
         (string, string, VirtualKey?) back = ("B", "back", VirtualKey.GamepadB), browse = ("◄ ►", "browse", null);
         (string, string, VirtualKey?) screen = ("R3", _fullScreen ? "game-bar" : "full-screen", VirtualKey.GamepadRightThumbstickButton);
         Hints(Find<StackPanel>("Hints"), _openGame is null
-            ? [("A", "open", null), ("Y", _sounds.Enabled ? "sound-on" : "sound-off", VirtualKey.GamepadY), screen, .. _fullScreen ? [back] : Array.Empty<(string, string, VirtualKey?)>()]
+            ? [("A", "open", null), ("Y", _sounds.Mode switch { SoundMode.Off => "sound-off", SoundMode.All when _fullScreen => "sound-music", _ => "sound-on" }, VirtualKey.GamepadY), screen, .. _fullScreen ? [back] : Array.Empty<(string, string, VirtualKey?)>()]
             : [("A", "open", null), ("X", "filter", VirtualKey.GamepadX), ("Y", "order", VirtualKey.GamepadY), screen, back]);
         Find<StackPanel>("Hints").Visibility = _detail >= 0 ? Visibility.Collapsed : Visibility.Visible;
         var reveal = _detail >= 0 && _detail < _rows.Count && IsConcealed(_rows[_detail]);

@@ -63,7 +63,7 @@ public sealed partial class App : Application
         window.TryEnterFullScreenMode();
         _view!.SetFullScreen(true);
         _view.FullScreenRequested += ReturnToWidget;
-        _view.CloseRequested += Exit;
+        _view.CloseRequested += async () => { if (_view is { } view && Leaving()) { await view.LeaveAsync(); Exit(); } };
         if (place is not null) _view.GoTo(place, fromNotification);
         Window.Current.VisibilityChanged += (_, e) => _view?.SetActive(e.Visible);
         _view.SetActive(true);
@@ -135,13 +135,19 @@ public sealed partial class App : Application
         return since is { } time && DateTimeOffset.UtcNow.ToUnixTimeSeconds() - time is >= 0 and < 15;
     }
 
+    private bool _leaving;
+    private bool Leaving() => !_leaving && (_leaving = true);
+
     // Achievements opens Game Bar once this page is gone.
     private async void ReturnToWidget()
     {
+        if (!Leaving()) return;
         try
         {
+            var leaving = _view!.LeaveAsync();
             ApplicationData.Current.LocalSettings.Values["returningSince"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            if (await _view!.ReturnToWidgetAsync()) { Exit(); return; }
+            if (await _view.ReturnToWidgetAsync()) { await leaving; Exit(); return; }
+            await leaving;
             if (!await Windows.System.Launcher.LaunchUriAsync(WidgetAddress)) Program.Log("Game Bar: not opened");
         }
         catch (Exception error) { Program.Log("Game Bar: " + error.Message); }

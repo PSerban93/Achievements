@@ -13,21 +13,36 @@ using Windows.UI.Xaml.Media.Imaging;
 namespace AchievementsDashboard;
 
 public enum Sound { Move, Change, Open, Back }
+public enum SoundMode { All, Effects, Off }
 
-/// <summary>Short interface sounds, mixed with the game's audio without pausing or lowering it.</summary>
+/// <summary>Short interface sounds and quiet background music, mixed without pausing other programs.</summary>
 public sealed class Sounds
 {
-    private const string Setting = "sounds";
+    private const string Setting = "sounds", ModeSetting = "sound-mode";
+    private const double MusicVolume = 0.35;
     private readonly Dictionary<Sound, AudioFileInputNode> _nodes = [];
+    private AudioFileInputNode? _ambient;
     private AudioGraph? _graph;
-    private bool _loading, _active;
+    private bool _loading, _active, _music;
+    private long _busyUntil;
+    private int _fade;
 
-    public bool Enabled { get; private set; } = ApplicationData.Current.LocalSettings.Values[Setting] as bool? ?? true;
+    public SoundMode Mode { get; private set; } = ReadMode();
+
+    private static SoundMode ReadMode()
+    {
+        var values = ApplicationData.Current.LocalSettings.Values;
+        return values[ModeSetting] is int mode && Enum.IsDefined((SoundMode)mode) ? (SoundMode)mode
+            : values[Setting] as bool? == false ? SoundMode.Off : SoundMode.All;
+    }
+
+    /// <summary>The widget is heard together with the game: only the full-screen page, which silences it, has music.</summary>
+    public void AllowMusic() => _music = true;
 
     public void Toggle()
     {
-        Enabled = !Enabled;
-        ApplicationData.Current.LocalSettings.Values[Setting] = Enabled;
+        Mode = Mode switch { SoundMode.All when _music => SoundMode.Effects, SoundMode.Off => SoundMode.All, _ => SoundMode.Off };
+        ApplicationData.Current.LocalSettings.Values[ModeSetting] = (int)Mode;
         SetActive(_active);
     }
 
@@ -35,38 +50,106 @@ public sealed class Sounds
     public async void SetActive(bool active)
     {
         _active = active;
-        if (_graph is not null) { if (active && Enabled) _graph.Start(); else _graph.Stop(); return; }
-        if (!active || !Enabled || _loading) return;
+        if (_graph is { } current)
+        {
+            try
+            {
+                if (!active || Mode == SoundMode.Off) { await QuietAsync(); return; }
+                current.Start();
+                FadeMusic(Mode == SoundMode.All ? MusicVolume : 0, 1400);
+            }
+            catch (Exception error) { Forget(error); }
+            return;
+        }
+        if (!active || Mode == SoundMode.Off || _loading) return;
         _loading = true;
         try
         {
-            var created = await AudioGraph.CreateAsync(new AudioGraphSettings(AudioRenderCategory.Media)
-                { QuantumSizeSelectionMode = QuantumSizeSelectionMode.LowestLatency });
+            var created = await AudioGraph.CreateAsync(new AudioGraphSettings(AudioRenderCategory.Media));
             if (created.Status != AudioGraphCreationStatus.Success) { Program.Log("Sounds: " + created.Status); return; }
             var graph = created.Graph;
             var output = await graph.CreateDeviceOutputNodeAsync();
             if (output.Status != AudioDeviceNodeCreationStatus.Success) { Program.Log("Sounds: " + output.Status); graph.Dispose(); return; }
-            foreach (var sound in Enum.GetValues<Sound>())
+            async Task<AudioFileInputNode?> LoadAsync(string name)
             {
-                var file = await StorageFile.GetFileFromApplicationUriAsync(new Uri($"ms-appx:///Assets/Sounds/{sound.ToString().ToLowerInvariant()}.wav"));
+                var file = await StorageFile.GetFileFromApplicationUriAsync(new Uri($"ms-appx:///Assets/Sounds/{name}.wav"));
                 var input = await graph.CreateFileInputNodeAsync(file);
-                if (input.Status != AudioFileNodeCreationStatus.Success) continue;
+                if (input.Status != AudioFileNodeCreationStatus.Success) return null;
                 input.FileInputNode.Stop();
                 input.FileInputNode.AddOutgoingConnection(output.DeviceOutputNode);
-                _nodes[sound] = input.FileInputNode;
+                return input.FileInputNode;
+            }
+            foreach (var sound in Enum.GetValues<Sound>())
+                if (await LoadAsync(sound.ToString().ToLowerInvariant()) is { } node) _nodes[sound] = node;
+            if (_music && await LoadAsync("ambient") is { } ambient)
+            {
+                ambient.LoopCount = null; // Without end.
+                ambient.OutgoingGain = 0;
+                // Not always the same first notes: the page is often opened for a few seconds.
+                ambient.Seek(TimeSpan.FromSeconds(Random.Shared.Next((int)ambient.Duration.TotalSeconds)));
+                ambient.Start();
+                _ambient = ambient;
             }
             // For example the headphones were unplugged: build everything again next time.
-            graph.UnrecoverableErrorOccurred += (_, _) => { _graph = null; _nodes.Clear(); };
+            graph.UnrecoverableErrorOccurred += (_, _) => Forget(null);
             _graph = graph;
-            if (_active && Enabled) graph.Start();
+            if (!_active || Mode == SoundMode.Off) return;
+            graph.Start();
+            FadeMusic(Mode == SoundMode.All ? MusicVolume : 0, 1400);
         }
         catch (Exception error) { Program.Log("Sounds: " + error.Message); }
         finally { _loading = false; }
     }
 
+    /// <summary>Lets the last sound end and the music fade: stopping at once is heard as a click, and the rest
+    /// of the sound would come out the next time.</summary>
+    public async Task QuietAsync()
+    {
+        if (_graph is not { } graph) return;
+        var fade = FadeMusic(0, 250);
+        await Task.Delay((int)Math.Clamp(_busyUntil - Environment.TickCount64, 280, 600));
+        if (fade != _fade || graph != _graph) return; // Shown again meanwhile.
+        try
+        {
+            graph.Stop();
+            foreach (var node in _nodes.Values) { node.Stop(); node.Reset(); }
+        }
+        catch (Exception error) { Forget(error); }
+    }
+
+    // Away from the interface thread, which is busy exactly when a page appears.
+    private int FadeMusic(double target, int milliseconds)
+    {
+        var fade = ++_fade;
+        if (_ambient is not { } ambient) return fade;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var (from, start) = (ambient.OutgoingGain, Environment.TickCount64);
+                for (var done = 0.0; done < 1 && fade == Volatile.Read(ref _fade);)
+                {
+                    await Task.Delay(10);
+                    done = Math.Min(1, (Environment.TickCount64 - start) / (double)milliseconds);
+                    ambient.OutgoingGain = from + (target - from) * done * done * (3 - 2 * done);
+                }
+            }
+            catch (Exception) { /* The device is gone. */ }
+        });
+        return fade;
+    }
+
+    private void Forget(Exception? error)
+    {
+        if (error is not null) Program.Log("Sounds: " + error.Message);
+        _graph = null;
+        _ambient = null;
+        _nodes.Clear();
+    }
+
     public void Play(Sound sound)
     {
-        if (!Enabled) return;
+        if (Mode == SoundMode.Off) return;
         if (_graph is null) { SetActive(_active); return; }
         try
         {
@@ -74,8 +157,9 @@ public sealed class Sounds
             node.Stop();
             node.Reset();
             node.Start();
+            _busyUntil = Environment.TickCount64 + (long)node.Duration.TotalMilliseconds + 60;
         }
-        catch (Exception error) { Program.Log("Sounds: " + error.Message); _graph = null; _nodes.Clear(); }
+        catch (Exception error) { Forget(error); }
     }
 }
 
@@ -91,6 +175,21 @@ public static class Motion
         if (!Enabled) return;
         try { Animate(element, x, y, milliseconds, delay, scale); }
         catch (Exception error) { Program.Log("Animation: " + error.Message); } // Only decoration.
+    }
+
+    /// <summary>The page disappears gently before its window closes.</summary>
+    public static void Leave(UIElement element, int milliseconds)
+    {
+        if (!Enabled) return;
+        try
+        {
+            var visual = ElementCompositionPreview.GetElementVisual(element);
+            var fade = visual.Compositor.CreateScalarKeyFrameAnimation();
+            fade.InsertKeyFrame(1, 0);
+            fade.Duration = TimeSpan.FromMilliseconds(milliseconds);
+            visual.StartAnimation("Opacity", fade);
+        }
+        catch (Exception error) { Program.Log("Animation: " + error.Message); }
     }
 
     private static void Animate(UIElement element, float x, float y, int milliseconds, int delay, float scale)
