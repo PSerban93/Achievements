@@ -82,30 +82,47 @@ public sealed partial class App : Application
         async void Run(Action action) =>
             await dispatcher.RunAsync(Windows.UI.Core.CoreDispatcherPriority.Normal, () => action());
 
+        void Opened()
+        {
+            var returning = TakeReturning();
+            _view?.Shown(returning);
+            if (returning) SelectWidget();
+        }
         // "Visible" can stay false while Game Bar is open: its display mode is reliable.
         bool IsOpen() => _widget?.GameBarDisplayMode == XboxGameBarDisplayMode.Foreground;
         _widget.VisibleChanged += (_, _) => Run(() => _view?.SetActive(_widget?.Visible == true || IsOpen()));
         _widget.GameBarDisplayModeChanged += (_, _) => Run(() =>
         {
             _view?.SetActive(_widget?.Visible == true || IsOpen());
-            if (!IsOpen()) return;
-            _view?.Shown();
-            if (TakeReturning()) SelectWidget();
+            if (IsOpen()) Opened();
         });
         _widget.RequestedOpacityChanged += (_, _) => Run(() => _view?.SetBackdropOpacity(_widget?.RequestedOpacity ?? 1));
         _view!.SetBackdropOpacity(_widget.RequestedOpacity);
         _view.SetActive(true);
         _view.FullScreenRequested += () => OpenFullScreen(_view?.CurrentPlace, false);
         _view.NotificationOpened += place => OpenFullScreen(place, true);
-        if (IsOpen()) _view.Shown();
+        if (IsOpen()) Opened();
         Window.Current.Closed += (_, _) => { _view?.SetActive(false); _view = null; _widget = null; };
     }
+
+    private static Uri WidgetAddress =>
+        new($"ms-gamebar:activate/{Windows.ApplicationModel.Package.Current.Id.FamilyName}_App_AchievementsDashboard");
 
     // With a controller Game Bar shows one widget at a time and always opens on its Home tab.
     private async void SelectWidget()
     {
         if (_widget is not { } widget) return;
-        try { await new XboxGameBarWidgetControl(widget).ActivateAsync("AchievementsDashboard"); }
+        try
+        {
+            // A request made while Game Bar is still opening can be lost: repeat it until the widget shows.
+            for (var attempt = 0; attempt < 8 && widget.GameBarDisplayMode == XboxGameBarDisplayMode.Foreground; attempt++)
+            {
+                await widget.LaunchUriAsync(WidgetAddress);
+                await Task.Delay(250);
+                if (widget.Visible) return;
+            }
+            Program.Log("Game Bar tab: not selected");
+        }
         catch (Exception error) { Program.Log("Game Bar tab: " + error.Message); }
     }
 
@@ -125,8 +142,7 @@ public sealed partial class App : Application
         {
             ApplicationData.Current.LocalSettings.Values["returningSince"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             if (await _view!.ReturnToWidgetAsync()) { Exit(); return; }
-            var widget = Windows.ApplicationModel.Package.Current.Id.FamilyName + "_App_AchievementsDashboard";
-            if (!await Windows.System.Launcher.LaunchUriAsync(new Uri("ms-gamebar:activate/" + widget))) Program.Log("Game Bar: not opened");
+            if (!await Windows.System.Launcher.LaunchUriAsync(WidgetAddress)) Program.Log("Game Bar: not opened");
         }
         catch (Exception error) { Program.Log("Game Bar: " + error.Message); }
         Exit();

@@ -131,12 +131,18 @@ public sealed partial class DashboardView : UserControl
     public Place? CurrentPlace => _openGame is null ? null : new(_openGame, _rows.ElementAtOrDefault(_detail)?.Id ?? "");
 
     /// <summary>Game Bar has opened: Achievements may have a page to show, such as the trophy just earned.</summary>
-    public async void Shown()
+    public async void Shown(bool returning)
     {
         using var timeout = new CancellationTokenSource(3000);
         try
         {
-            if ((await _client.WidgetShownAsync(timeout.Token))?.Open is not { } open) return;
+            if (await _client.WidgetShownAsync(timeout.Token) is not { } response) return;
+            if (response.Open is not { } open)
+            {
+                // The full-screen page was on the list of games, which this widget may have left.
+                if (returning && _openGame is not null) { HideDetail(); CloseGame(silent: true); }
+                return;
+            }
             if (open.FullScreen) NotificationOpened?.Invoke(open);
             else GoTo(open, false);
         }
@@ -403,9 +409,9 @@ public sealed partial class DashboardView : UserControl
         catch (OperationCanceledException) { /* Hidden while waiting. */ }
     }
 
-    private void CloseGame()
+    private void CloseGame(bool silent = false)
     {
-        _sounds.Play(Sound.Back);
+        if (!silent) _sounds.Play(Sound.Back);
         var configName = _openGame;
         _openGame = null;
         Find<Grid>("GamePage").Visibility = Visibility.Collapsed;
@@ -477,7 +483,7 @@ public sealed partial class DashboardView : UserControl
             var index = _rows.FindIndex(trophy => trophy.Id == target.TrophyId);
             if (index >= 0) { OpenDetail(index); return; }
             _fromNotification = false;
-            if (_detail >= 0) { HideDetail(); ShowHints(); }
+            if (_detail >= 0) { HideDetail(); ShowHints(); FocusItem(list, position); }
         }
         if (_detail < 0) return;
         _detail = position;
