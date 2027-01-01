@@ -1,6 +1,6 @@
 "use strict";
 
-// Read-only: covers that Quiver Launcher has already saved for the ports it installed.
+// Read-only: the ports that Quiver Launcher installed, and the covers it saved for them.
 const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
@@ -27,13 +27,31 @@ function readJson(file) {
     const value = parsed && typeof parsed === "object" ? parsed : {};
     cache.set(file, { stamp, value });
     return value;
-  } catch { return {}; }
+  } catch {
+    // Quiver may be replacing the file right now: keep the last complete version.
+    return cache.get(file)?.value || {};
+  }
 }
 
 const folderKey = (value) => {
   const resolved = path.resolve(value);
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 };
+
+// Each installed port: its folder, and a stamp that changes when Quiver updates it.
+function installs(directory = dataDirectory()) {
+  if (!directory) return [];
+  const found = new Map();
+  for (const install of Object.values(readJson(path.join(directory, "installs.json")))) {
+    if (typeof install?.dir !== "string" || !path.isAbsolute(install.dir)) continue;
+    const root = path.resolve(install.dir);
+    // A whole drive or the user's home is never a single game.
+    if (root === path.parse(root).root || folderKey(root) === folderKey(os.homedir())) continue;
+    const stamp = JSON.stringify([install.releaseId, install.version, install.updatedAt]);
+    found.set(folderKey(root), { root, stamp: (found.get(folderKey(root))?.stamp || "") + stamp });
+  }
+  return [...found.values()];
+}
 
 function coverFile(config, directory = dataDirectory()) {
   const roots = new Set(ROOT_FIELDS.map((field) => config?.[field])
@@ -49,4 +67,4 @@ function coverFile(config, directory = dataDirectory()) {
     .find((file) => { try { return fs.statSync(file).size > 0; } catch { return false; } }) || "";
 }
 
-module.exports = { coverFile };
+module.exports = { installs, coverFile };

@@ -37073,7 +37073,7 @@ async function ensureGameBarDashboardCover(configName, storedConfig) {
     !!current &&
     !storage.protectedPath(directory, "cover") &&
     storage.selection(directory, "cover")?.source !== "quiver-launcher" &&
-    !!require("./utils/quiver-launcher-artwork").coverFile(config) &&
+    !!require("./utils/quiver-launcher").coverFile(config) &&
     nativeImage.createFromPath(current).getSize().width < 400;
   if (current && !force) return false;
   const file = resolveConfigJsonPath(configsDir, configName);

@@ -6,6 +6,7 @@ const path = require("path");
 const chokidar = require("chokidar");
 const platformSources = require("./platform-source-contexts");
 const nemirtingasEpicStats = require("./nemirtingas-epic-stats");
+const quiverLauncher = require("./quiver-launcher");
 const { createWatchedFileChangeGuard } = require("./watched-file-change-guard");
 const achievementLockRuntime = require("./achievement-lock-runtime");
 const { createLogger } = require("./logger");
@@ -738,6 +739,7 @@ module.exports = function makeWatchedFolders({
 }) {
   let DEFAULT_WATCH_ROOTS = process.platform === "win32" ? WINDOWS_DEFAULT_WATCH_ROOTS : [];
   let DEFAULT_WATCH_SET = new Set(DEFAULT_WATCH_ROOTS.map(p => { try { return fs.realpathSync(p); } catch { return p; } }));
+  let quiverInstalls = new Map(), quiverTimer = null, quiverSyncing = false;
   let sourceContexts = [], sourceRefresh = null;
   let platformRootPresence = new Map();
   const sourceAbort = new AbortController();
@@ -3158,9 +3160,11 @@ module.exports = function makeWatchedFolders({
       : [];
     const blocked = getBlockedFoldersSet();
 
+    const quiverRoots = new Set(quiverLauncher.installs().map(({ root }) => normalizePrefPath(root)));
     const seen = new Map();
     [
       ...DEFAULT_WATCH_ROOTS,
+      ...quiverRoots,
       ...userFolders,
       ...userBlockedFolders
         .map(normalizePrefPath)
@@ -3183,7 +3187,8 @@ module.exports = function makeWatchedFolders({
           path: real,
           blocked: isNormalizedPathBlocked(real, blocked),
           exists,
-          isDefault: DEFAULT_WATCH_SET.has(real),
+          // Folders listed by Quiver Launcher can be ignored, but not removed here.
+          isDefault: DEFAULT_WATCH_SET.has(real) || quiverRoots.has(real),
         });
       });
     return Array.from(seen.values());
@@ -17948,6 +17953,42 @@ module.exports = function makeWatchedFolders({
     };
   }
 
+  const readQuiverInstalls = () =>
+    new Map(quiverLauncher.installs().map(({ root, stamp }) => [normalizePrefPath(root), stamp]));
+
+  // Follow ports that Quiver Launcher installs, updates, moves or removes.
+  async function syncQuiverInstalls() {
+    if (quiverSyncing || bootMode || rescanInProgress.value || isBootOnboardingPending()) return;
+    const current = readQuiverInstalls();
+    const changed = [...current].filter(([root, stamp]) => quiverInstalls.get(root) !== stamp).map(([root]) => root);
+    const removed = [...quiverInstalls.keys()].filter((root) => !current.has(root));
+    if (!changed.length && !removed.length) return;
+    quiverSyncing = true;
+    quiverInstalls = current;
+    try {
+      watcherLogger.info("quiver:installs-changed", { changed, removed });
+      const allowed = new Set(getWatchedFolders().map(normalizeRoot));
+      for (const root of removed) if (!allowed.has(normalizeRoot(root))) stopFolderWatcher(root);
+      for (const root of changed) {
+        // A folder that is missing for now is picked up by the missing-root poller.
+        if (!allowed.has(normalizeRoot(root))) continue;
+        try {
+          await startFolderWatcher(root, { initialScan: false });
+          await scanRootOnce(root, { suppressInitialNotify: true, promoteSingleGeneratedInitialNotify: true });
+        } catch (error) {
+          watcherLogger.warn("quiver:scan-failed", { root, error: error.message });
+        }
+      }
+    } finally { quiverSyncing = false; }
+  }
+
+  function startQuiverPolling() {
+    if (quiverTimer) return;
+    quiverTimer = setInterval(() => { void syncQuiverInstalls().catch((error) =>
+      watcherLogger.warn("quiver:sync-failed", { error: error.message })); }, 5000);
+    quiverTimer.unref?.();
+  }
+
   // ——— IPC ———
   ipcMain.handle("folders:list", async () => {
     if (
@@ -18828,6 +18869,7 @@ module.exports = function makeWatchedFolders({
             }),
           );
         } catch {}
+        quiverInstalls = readQuiverInstalls();
         const rootsForBootScan = getWatchedFolders();
         bootProgressTotal = Math.max(7, rootsForBootScan.length + 7);
 
@@ -19083,6 +19125,7 @@ module.exports = function makeWatchedFolders({
         );
         try {
           await runTimedBootPhase("starting-background-pollers", async () => {
+            startQuiverPolling();
             startLumaPlayDiscoveryPolling();
             if (BOOT_PHASE_SETTLE_DELAY_MS > 0) {
               await sleep(BOOT_PHASE_SETTLE_DELAY_MS);
@@ -19495,6 +19538,7 @@ module.exports = function makeWatchedFolders({
       stopLumaPlayDiscoveryPolling();
       stopBootOnboardingAttentionLoop();
       stopMissingRootPoller();
+      clearInterval(quiverTimer);
       for (const entry of folderWatchers.values()) {
         entry.stopped = true;
         entry.rescanQueued = false;
