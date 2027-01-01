@@ -14055,6 +14055,7 @@ module.exports = function makeWatchedFolders({
         watcherLogger.warn("recomp:source:pending", { root: rootPath, platform: sourceContract.platform, errors: sourceContract.errors });
         return { handled: true, platform: sourceContract.platform || "recomp-source", pending: true };
       }
+      if (isQuiverOnlyRoot(rootPath)) return { handled: true, platform: "recomp-source", pending: true };
     }
     const scanStartedAt = Date.now();
     const scanTelemetry = {
@@ -17633,6 +17634,7 @@ module.exports = function makeWatchedFolders({
           schedule(looksRpcs3 ? { scanReason: "watch:rpcs3-directory", triggerFile: dir, triggerEvent: "addDir" } : null);
           return;
         }
+        if (isQuiverOnlyRoot(root)) return;
 
         if (typeof generateConfigForAppId === "function") {
           const gpdCandidate = path.join(dir, `${base}.gpd`);
@@ -17955,6 +17957,15 @@ module.exports = function makeWatchedFolders({
 
   const readQuiverInstalls = () =>
     new Map(quiverLauncher.installs().map(({ root, stamp }) => [normalizePrefPath(root), stamp]));
+
+  // A folder watched only because Quiver Launcher lists it. It holds a port, so
+  // its numbered folders (toolchains, console saves) are never Steam app IDs.
+  function isQuiverOnlyRoot(inputRoot) {
+    const root = normalizePrefPath(inputRoot);
+    if (!quiverInstalls.has(root)) return false;
+    const own = readPrefsSafe().watchedFolders;
+    return !(Array.isArray(own) ? own : []).some((folder) => normalizePrefPath(folder) === root);
+  }
 
   // Follow ports that Quiver Launcher installs, updates, moves or removes.
   async function syncQuiverInstalls() {

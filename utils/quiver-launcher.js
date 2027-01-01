@@ -38,16 +38,27 @@ const folderKey = (value) => {
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 };
 
+// Ports in Quiver's own apps folder are stored without a full path: only the
+// folder's name is saved, and the apps folder can be moved by the user.
+function installFolder(install, directory) {
+  if (typeof install?.dir === "string" && path.isAbsolute(install.dir)) return path.resolve(install.dir);
+  const name = install?.folder;
+  if (install?.dir || typeof name !== "string" || !name || path.basename(name) !== name || [".", ".."].includes(name)) return "";
+  const moved = readJson(path.join(directory, "apps-folder.json")).path;
+  const apps = typeof moved === "string" && path.isAbsolute(moved) ? moved : path.join(directory, "apps");
+  return path.resolve(apps, name);
+}
+
 // Each installed port: its folder, and a stamp that changes when Quiver updates it.
 function installs(directory = dataDirectory()) {
   if (!directory) return [];
   const found = new Map();
   for (const install of Object.values(readJson(path.join(directory, "installs.json")))) {
-    if (typeof install?.dir !== "string" || !path.isAbsolute(install.dir)) continue;
-    const root = path.resolve(install.dir);
+    const root = installFolder(install, directory);
+    if (!root) continue;
     // A whole drive or the user's home is never a single game.
     if (root === path.parse(root).root || folderKey(root) === folderKey(os.homedir())) continue;
-    const stamp = JSON.stringify([install.releaseId, install.version, install.updatedAt]);
+    const stamp = JSON.stringify([install.releaseId, install.version, install.installedAt, install.updatedAt]);
     found.set(folderKey(root), { root, stamp: (found.get(folderKey(root))?.stamp || "") + stamp });
   }
   return [...found.values()];
@@ -58,7 +69,7 @@ function coverFile(config, directory = dataDirectory()) {
     .filter((value) => typeof value === "string" && path.isAbsolute(value)).map(folderKey));
   if (!directory || !roots.size) return "";
   const match = Object.entries(readJson(path.join(directory, "installs.json"))).find(([, install]) =>
-    typeof install?.dir === "string" && path.isAbsolute(install.dir) && roots.has(folderKey(install.dir)));
+    roots.has(folderKey(installFolder(install, directory) || path.parse(directory).root)));
   const url = match && readJson(path.join(directory, "catalog.json"))[match[0]]?.libraryArt?.capsule;
   if (typeof url !== "string" || !url) return "";
   // Quiver names each saved image after the hash of its address.
