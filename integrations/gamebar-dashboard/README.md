@@ -23,6 +23,8 @@ To remove it: `Get-AppxPackage Achievements.GameBarDashboard | Remove-AppxPackag
 
 **Full screen:** press **R3** in the widget. Game Bar keeps every widget smaller than the screen, so this opens the same
 dashboard as a separate page, also available in the Start menu. **B** on its first page closes it and returns to the game.
+While the page is in front, Achievements keeps it above the game and mutes that game; closing the page or switching to
+another window gives the sound back. Games in *exclusive* full screen may still minimize: use borderless there.
 
 ## Controls
 

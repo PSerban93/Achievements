@@ -43,6 +43,9 @@ public sealed class AchievementsClient
 
     public ConnectionState State { get; private set; } = ConnectionState.Ok;
 
+    /// <summary>Keeps this page above the game and the game silent for as long as the page is in front.</summary>
+    public Task<Response?> ShowOverlayAsync(CancellationToken token) => SendAsync("show-overlay", "", "", token);
+
     public Task<Response?> GetLibraryAsync(string knownRevision, CancellationToken token) =>
         SendAsync("get-library", "", knownRevision, token);
 

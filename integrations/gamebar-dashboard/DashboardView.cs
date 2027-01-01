@@ -77,7 +77,7 @@ public sealed partial class DashboardView : UserControl
 
         Find<Grid>("Detail").Tapped += (_, e) => { if (e.OriginalSource is Grid) CloseDetail(); };
         Find<Border>("DetailCard").Tapped += (_, _) => Reveal();
-        PreviewKeyDown += (_, e) => e.Handled = HandleKey(e.OriginalKey);
+        PreviewKeyDown += (_, e) => e.Handled = IsHeld(e.OriginalKey, e.KeyStatus.WasKeyDown) || HandleKey(e.OriginalKey);
         SizeChanged += (_, e) => Arrange(e.NewSize);
         _rescale.Tick += (_, _) => { _rescale.Stop(); if (_library is not null) { ShowLibrary(); ShowGame(); } };
         _poll.Tick += async (_, _) => await RefreshAsync();
@@ -122,6 +122,7 @@ public sealed partial class DashboardView : UserControl
         _refreshing = true;
         try
         {
+            if (_fullScreen) await _client.ShowOverlayAsync(session.Token);
             var response = await _client.GetLibraryAsync(_libraryRevision, session.Token);
             if (response?.Library is { } library)
             {
@@ -545,6 +546,23 @@ public sealed partial class DashboardView : UserControl
     }
 
     // ---- Input ---------------------------------------------------------------------------------
+
+    private readonly Dictionary<VirtualKey, long> _pressed = [];
+    private readonly long _openedAt = Environment.TickCount64;
+
+    // Buttons act once per press. The one that opened this page is often still down when the page
+    // appears, and the page receives it as new: without this, R3 would close what it just opened.
+    private bool IsHeld(VirtualKey key, bool wasDown)
+    {
+        if (key is not (VirtualKey.GamepadRightThumbstickButton or VirtualKey.F11 or VirtualKey.GamepadB
+            or VirtualKey.Escape or VirtualKey.Back or VirtualKey.GoBack)) return false;
+        var now = Environment.TickCount64;
+        var previous = _pressed.TryGetValue(key, out var time) ? time : _openedAt;
+        var screenKey = key is VirtualKey.GamepadRightThumbstickButton or VirtualKey.F11;
+        var held = wasDown || (screenKey && now - previous < 700);
+        if (held || screenKey) _pressed[key] = now;
+        return held;
+    }
 
     // Bumpers are left alone: Game Bar uses them to move between widgets.
     private bool HandleKey(VirtualKey key)

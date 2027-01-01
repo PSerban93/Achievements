@@ -728,6 +728,7 @@ function runProfileBackupWorker(action, payload = {}, options = {}) {
 }
 let gameBarWidgetBridge = null;
 let gameBarDashboardBridge = null;
+let gameBarDashboardOverlay = null;
 const dashboardSummaryPath = path.join(
   path.dirname(preferencesPath),
   "dashboard-summary.json",
@@ -37146,11 +37147,17 @@ function createGameBarDashboardBridge() {
     getGeneration: () => gameBarWidgetSnapshotGeneration,
     logger: gameBarWidgetLogger,
   });
+  gameBarDashboardOverlay = require("./utils/gamebar-dashboard-overlay").createDashboardOverlay({
+    stateFile: path.join(app.getPath("userData"), "dashboard-overlay.json"),
+    logger: gameBarWidgetLogger,
+  });
+  gameBarDashboardOverlay.recover();
   return createGameBarWidgetBridge({
     getSnapshot: async () => ({ status: "error", error: "unsupported-request" }),
     requestHandlers: {
       "get-library": dashboard.handle,
       "get-game": dashboard.handle,
+      "show-overlay": () => gameBarDashboardOverlay.show(),
     },
     logger: gameBarWidgetLogger,
     widgetPackageFamilyName: DASHBOARD_WIDGET_PACKAGE_FAMILY_NAME,
@@ -41818,6 +41825,7 @@ app.on("before-quit", (event) => {
   gameBarWidgetBridge?.stop?.();
   gameBarWidgetBridge = null;
   gameBarDashboardBridge?.stop?.();
+  gameBarDashboardOverlay?.stop();
   gameBarDashboardBridge = null;
   automaticBackupController?.stop();
   for (const worker of activeProfileBackupWorkers) {
