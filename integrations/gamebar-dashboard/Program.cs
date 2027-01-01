@@ -88,7 +88,9 @@ public sealed partial class App : Application
         _widget.GameBarDisplayModeChanged += (_, _) => Run(() =>
         {
             _view?.SetActive(_widget?.Visible == true || IsOpen());
-            if (IsOpen()) _view?.Shown();
+            if (!IsOpen()) return;
+            _view?.Shown();
+            if (TakeReturning()) SelectWidget();
         });
         _widget.RequestedOpacityChanged += (_, _) => Run(() => _view?.SetBackdropOpacity(_widget?.RequestedOpacity ?? 1));
         _view!.SetBackdropOpacity(_widget.RequestedOpacity);
@@ -99,11 +101,29 @@ public sealed partial class App : Application
         Window.Current.Closed += (_, _) => { _view?.SetActive(false); _view = null; _widget = null; };
     }
 
+    // With a controller Game Bar shows one widget at a time and always opens on its Home tab.
+    private async void SelectWidget()
+    {
+        if (_widget is not { } widget) return;
+        try { await new XboxGameBarWidgetControl(widget).ActivateAsync("AchievementsDashboard"); }
+        catch (Exception error) { Program.Log("Game Bar tab: " + error.Message); }
+    }
+
+    // Left by the full-screen page for the widget: both share the package's settings.
+    private static bool TakeReturning()
+    {
+        var values = ApplicationData.Current.LocalSettings.Values;
+        var since = values["returningSince"] as long?;
+        values.Remove("returningSince");
+        return since is { } time && DateTimeOffset.UtcNow.ToUnixTimeSeconds() - time is >= 0 and < 15;
+    }
+
     // Achievements opens Game Bar once this page is gone.
     private async void ReturnToWidget()
     {
         try
         {
+            ApplicationData.Current.LocalSettings.Values["returningSince"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             if (await _view!.ReturnToWidgetAsync()) { Exit(); return; }
             var widget = Windows.ApplicationModel.Package.Current.Id.FamilyName + "_App_AchievementsDashboard";
             if (!await Windows.System.Launcher.LaunchUriAsync(new Uri("ms-gamebar:activate/" + widget))) Program.Log("Game Bar: not opened");
