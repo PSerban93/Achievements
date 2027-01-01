@@ -20,9 +20,12 @@ public sealed record Game(
     double PlaytimeMs, int Unlocked, int Total, List<Trophy> Achievements);
 
 public sealed record Request(
-    string Type, int ProtocolVersion, string KnownRevision, string ImageCacheDirectory, string ConfigName);
+    string Type, int ProtocolVersion, string KnownRevision, string ImageCacheDirectory, string ConfigName, string AchievementId);
 
-public sealed record Response(string Status, string? Revision, string? Error, Library? Library, Game? Game);
+/// <summary>A page of the dashboard: a game, or one of its trophies.</summary>
+public sealed record Place(string ConfigName, string TrophyId, bool FullScreen = false);
+
+public sealed record Response(string Status, string? Revision, string? Error, Library? Library, Game? Game, Place? Open);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(Request))]
@@ -50,13 +53,22 @@ public sealed class AchievementsClient
     public Task<Response?> ShowOverlayAsync(bool opened, CancellationToken token) =>
         SendAsync(opened ? "open-overlay" : "show-overlay", "", "", token);
 
+    /// <summary>Tells that Game Bar has opened. The answer may ask for a page, such as the trophy just earned.</summary>
+    public Task<Response?> WidgetShownAsync(CancellationToken token) => SendAsync("widget-shown", "", "", token);
+
+    public Task<Response?> CloseGameBarAsync(CancellationToken token) => SendAsync("close-game-bar", "", "", token);
+
+    public Task<Response?> ReturnToWidgetAsync(Place? place, CancellationToken token) =>
+        SendAsync("return-to-widget", place?.ConfigName ?? "", "", token, place?.TrophyId ?? "");
+
     public Task<Response?> GetLibraryAsync(string knownRevision, CancellationToken token) =>
         SendAsync("get-library", "", knownRevision, token);
 
     public Task<Response?> GetGameAsync(string configName, string knownRevision, CancellationToken token) =>
         SendAsync("get-game", configName, knownRevision, token);
 
-    private async Task<Response?> SendAsync(string type, string configName, string revision, CancellationToken token)
+    private async Task<Response?> SendAsync(string type, string configName, string revision, CancellationToken token,
+        string achievementId = "")
     {
         await _gate.WaitAsync(token);
         try
@@ -67,7 +79,7 @@ public sealed class AchievementsClient
             // The server re-creates its pipe between two clients, so allow a short wait.
             await pipe.ConnectAsync(1500, timeout.Token);
             var request = JsonSerializer.Serialize(
-                new Request(type, 1, revision, Program.LocalState, configName), ProtocolJson.Default.Request);
+                new Request(type, 1, revision, Program.LocalState, configName, achievementId), ProtocolJson.Default.Request);
             await pipe.WriteAsync(Encoding.UTF8.GetBytes(request + "\n"), timeout.Token);
             await pipe.FlushAsync(timeout.Token);
 

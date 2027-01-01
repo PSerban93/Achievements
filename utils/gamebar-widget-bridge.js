@@ -64,6 +64,7 @@ function normalizeRequest(raw) {
     ),
     capabilities: normalizeCapabilities(request.capabilities),
     configName: normalizeConfigName(request.configName),
+    achievementId: typeof request.achievementId === "string" ? request.achievementId.slice(0, 256) : "",
   };
 }
 

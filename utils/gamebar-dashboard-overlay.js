@@ -38,6 +38,7 @@ function loadNative() {
     monitorInfo: user32.func("int __stdcall GetMonitorInfoW(intptr_t monitor, _Inout_ uint32_t *info)"),
     place: user32.func("int __stdcall SetWindowPos(intptr_t window, intptr_t after, int x, int y, int w, int h, uint32_t flags)"),
     title: user32.func("int __stdcall GetWindowTextW(intptr_t window, _Out_ uint16_t *text, int size)"),
+    key: user32.func("void __stdcall keybd_event(uint8_t key, uint8_t scan, uint32_t flags, uintptr_t extra)"),
     mouse: user32.func("void __stdcall mouse_event(uint32_t flags, uint32_t x, uint32_t y, uint32_t data, uintptr_t extra)"),
     threadInfo: user32.func("int __stdcall GetGUIThreadInfo(uint32_t thread, _Inout_ uint8_t *info)"),
     setForeground: user32.func("int __stdcall SetForegroundWindow(intptr_t window)"),
@@ -182,6 +183,11 @@ function loadNative() {
       f.mouse(0, 0, 0, 0, 0);
       if (!shown(window) || !f.setForeground(window)) f.switchTo(window, 1);
     },
+    // Game Bar has no call that opens it from outside: use its own shortcut, Win+G.
+    pressGameBar: () => {
+      f.key(0x5B, 0, 0, 0); f.key(0x47, 0, 0, 0);
+      f.key(0x47, 0, 2, 0); f.key(0x5B, 0, 2, 0);
+    },
     setTopmost: (window, value) =>
       !!f.place(window, value ? -1 : -2, 0, 0, 0, 0, 0x0213 /* no move, size, activation or owner change */),
     // Returns how many sessions of the program changed.
@@ -313,6 +319,30 @@ function createDashboardOverlay({ stateFile, logger = null, native = null, platf
     recover() {
       if (platform !== "win32" || !muted) return;
       try { api ||= loadNative(); if (!unsilence()) retryLater(); } catch (error) { log("warn", "dashboard-overlay:failed", { error: error.message }); }
+    },
+    // The page is open but Game Bar stayed below it, where it still takes every button.
+    closeGameBar() {
+      if (platform === "win32") { api ||= loadNative(); api.pressGameBar(); }
+      return { status: "ok" };
+    },
+    // The page is about to close by itself: open Game Bar as soon as it is gone.
+    returnToGameBar(isReturning) {
+      opening = false;
+      if (platform !== "win32") return;
+      api ||= loadNative();
+      const from = now();
+      const wait = setInterval(() => {
+        try {
+          if (api.findPage() && now() - from < 3000) return;
+          clearInterval(wait);
+          // The user may have opened it already, and the shortcut would close it.
+          if (isReturning()) api.pressGameBar();
+        } catch (error) {
+          clearInterval(wait);
+          log("warn", "dashboard-overlay:game-bar-failed", { error: error.message });
+        }
+      }, 150);
+      wait.unref?.();
     },
     stop() { if (timer) finish(); clearInterval(retry); retry = null; },
     tick,

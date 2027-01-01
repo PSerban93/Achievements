@@ -22,7 +22,12 @@ menu and choose **Achievements Dashboard**. Achievements must be running.
 To remove it: `Get-AppxPackage Achievements.GameBarDashboard | Remove-AppxPackage`, then delete the folder.
 
 **Full screen:** press **R3** in the widget. Game Bar keeps every widget smaller than the screen, so this opens the same
-dashboard as a separate page, also available in the Start menu. **B** on its first page closes it and returns to the game.
+dashboard as a separate page, also available in the Start menu. **R3** again goes back to the
+widget in Game Bar, on the same page; **B** on the first page closes it and returns to the game.
+
+**From a notification:** open Game Bar (Xbox button or Win+G) while a trophy notification is on screen and that trophy
+opens in full screen; **B** then goes straight back to the game. The widget must be open in Game Bar.
+
 While the page is in front, Achievements keeps it above the game and mutes that game; closing the page or switching to
 another window gives the sound back. Games in *exclusive* full screen may still minimize: use borderless there.
 
@@ -33,7 +38,7 @@ another window gives the sound back. Games in *exclusive* full screen may still 
 | Everywhere | D-pad / left stick, **A** open, **B** back | Arrows, Enter, Esc |
 | First page | **Y** sounds on or off, **R3** full screen | M, F11 |
 | Trophies | **X** or triggers filter, **Y** sort | F, O |
-| Details | Left / right previous and next, **A** reveals a hidden trophy | Arrows, Enter |
+| Details | Left / right previous and next, **A** reveals a hidden trophy, **R3** full screen | Arrows, Enter, F11 |
 
 The bumpers are not used because Game Bar switches widgets with them.
 

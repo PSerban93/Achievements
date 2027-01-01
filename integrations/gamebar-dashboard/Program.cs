@@ -42,24 +42,36 @@ public sealed partial class App : Application
 
     // The full-screen page is a second app in the same package: Game Bar keeps every widget
     // smaller than the screen. It opens from the widget or from the Start menu.
-    protected override void OnLaunched(LaunchActivatedEventArgs e) => ShowFullScreen();
+    protected override void OnLaunched(LaunchActivatedEventArgs e) => ShowFullScreen(null);
 
-    private void ShowFullScreen()
+    private void ShowFullScreen(Uri? address)
     {
-        if (_view is not null) { Window.Current.Activate(); _view.Reopen(); return; }
+        var values = address?.Query.Length > 1 ? new Windows.Foundation.WwwFormUrlDecoder(address.Query) : null;
+        string Value(string name) => values?.FirstOrDefault(entry => entry.Name == name)?.Value ?? "";
+        var place = Value("game").Length > 0 ? new Place(Value("game"), Value("trophy")) : null;
+        var fromNotification = Value("from") == "notification";
+        if (_view is not null)
+        {
+            Window.Current.Activate();
+            _view.Reopen();
+            if (place is not null) _view.GoTo(place, fromNotification);
+            return;
+        }
         ApplicationView.PreferredLaunchWindowingMode = ApplicationViewWindowingMode.FullScreen;
         Show(new Frame());
         var window = ApplicationView.GetForCurrentView();
         window.TryEnterFullScreenMode();
         _view!.SetFullScreen(true);
-        _view.FullScreenRequested += Exit;
+        _view.FullScreenRequested += ReturnToWidget;
+        _view.CloseRequested += Exit;
+        if (place is not null) _view.GoTo(place, fromNotification);
         Window.Current.VisibilityChanged += (_, e) => _view?.SetActive(e.Visible);
         _view.SetActive(true);
     }
 
     protected override void OnActivated(IActivatedEventArgs args)
     {
-        if (args.Kind == ActivationKind.Protocol && args is not XboxGameBarWidgetActivatedEventArgs) { ShowFullScreen(); return; }
+        if (args.Kind == ActivationKind.Protocol && args is not XboxGameBarWidgetActivatedEventArgs) { ShowFullScreen((args as ProtocolActivatedEventArgs)?.Uri); return; }
         if (args is not XboxGameBarWidgetActivatedEventArgs { IsLaunchActivation: true } activation) return;
 
         var frame = new Frame();
@@ -70,20 +82,46 @@ public sealed partial class App : Application
         async void Run(Action action) =>
             await dispatcher.RunAsync(Windows.UI.Core.CoreDispatcherPriority.Normal, () => action());
 
-        _widget.VisibleChanged += (_, _) => Run(() => _view?.SetActive(_widget?.Visible == true));
+        // "Visible" can stay false while Game Bar is open: its display mode is reliable.
+        bool IsOpen() => _widget?.GameBarDisplayMode == XboxGameBarDisplayMode.Foreground;
+        _widget.VisibleChanged += (_, _) => Run(() => _view?.SetActive(_widget?.Visible == true || IsOpen()));
+        _widget.GameBarDisplayModeChanged += (_, _) => Run(() =>
+        {
+            _view?.SetActive(_widget?.Visible == true || IsOpen());
+            if (IsOpen()) _view?.Shown();
+        });
         _widget.RequestedOpacityChanged += (_, _) => Run(() => _view?.SetBackdropOpacity(_widget?.RequestedOpacity ?? 1));
         _view!.SetBackdropOpacity(_widget.RequestedOpacity);
         _view.SetActive(true);
-        _view.FullScreenRequested += OpenFullScreen;
+        _view.FullScreenRequested += () => OpenFullScreen(_view?.CurrentPlace, false);
+        _view.NotificationOpened += place => OpenFullScreen(place, true);
+        if (IsOpen()) _view.Shown();
         Window.Current.Closed += (_, _) => { _view?.SetActive(false); _view = null; _widget = null; };
     }
 
-    private async void OpenFullScreen()
+    // Achievements opens Game Bar once this page is gone.
+    private async void ReturnToWidget()
+    {
+        try
+        {
+            if (await _view!.ReturnToWidgetAsync()) { Exit(); return; }
+            var widget = Windows.ApplicationModel.Package.Current.Id.FamilyName + "_App_AchievementsDashboard";
+            if (!await Windows.System.Launcher.LaunchUriAsync(new Uri("ms-gamebar:activate/" + widget))) Program.Log("Game Bar: not opened");
+        }
+        catch (Exception error) { Program.Log("Game Bar: " + error.Message); }
+        Exit();
+    }
+
+    private async void OpenFullScreen(Place? place, bool fromNotification)
     {
         if (_widget is not { } widget) return;
         try
         {
-            if (!await widget.LaunchUriAsync(new Uri("achievements-dashboard:"))) Program.Log("Full screen: not opened");
+            if (!await widget.LaunchUriAsync(new Uri("achievements-dashboard:open" + (place is null ? "" :
+                $"?game={Uri.EscapeDataString(place.ConfigName)}&trophy={Uri.EscapeDataString(place.TrophyId)}{(fromNotification ? "&from=notification" : "")}")))) { Program.Log("Full screen: not opened"); return; }
+            // Game Bar closes by itself, except when it was still opening.
+            await Task.Delay(600);
+            if (widget.GameBarDisplayMode == XboxGameBarDisplayMode.Foreground && _view is { } view) await view.CloseGameBarAsync();
         }
         catch (Exception error) { Program.Log("Full screen: " + error.Message); }
     }

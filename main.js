@@ -729,6 +729,9 @@ function runProfileBackupWorker(action, payload = {}, options = {}) {
 let gameBarWidgetBridge = null;
 let gameBarDashboardBridge = null;
 let gameBarDashboardOverlay = null;
+const gameBarDashboardNavigation = require("./utils/gamebar-dashboard-navigation").createDashboardNavigation({
+  logger: notificationLogger,
+});
 const dashboardSummaryPath = path.join(
   path.dirname(preferencesPath),
   "dashboard-summary.json",
@@ -18708,6 +18711,15 @@ function createNotificationWindow(message) {
 
   const lifecycle = NotificationLifecycle.attach(notificationWindow, { durationMs: message.durationMs, logger: notificationLogger,
     details: { preset, notificationProfile: message.notificationProfile || "main", configName: message.configName || "", name: message.name || "" } });
+  if (process.platform === "win32" && (message.notificationType || "achievement") === "achievement") {
+    lifecycle.onStarted(() => {
+      // Opening Game Bar now shows this trophy.
+      const ended = gameBarDashboardNavigation.notificationShown({
+        configName: message.configName, achievementId: message.name,
+      });
+      notificationWindow.once("closed", ended);
+    });
+  }
   lifecycle.onStarted(() => {
     if (process.platform === "linux") linuxNotificationRecording.dispatched(notificationWindow.webContents.id);
     if (process.platform === "darwin") macNotificationRecording.dispatched(notificationWindow.webContents.id);
@@ -37159,6 +37171,13 @@ function createGameBarDashboardBridge() {
       "get-game": dashboard.handle,
       "show-overlay": () => gameBarDashboardOverlay.show(),
       "open-overlay": () => gameBarDashboardOverlay.show({ open: true }),
+      "widget-shown": () => gameBarDashboardNavigation.widgetShown(),
+      "close-game-bar": () => gameBarDashboardOverlay.closeGameBar(),
+      "return-to-widget": (request) => {
+        const response = gameBarDashboardNavigation.returnTo(request);
+        gameBarDashboardOverlay.returnToGameBar(gameBarDashboardNavigation.isReturning);
+        return response;
+      },
     },
     logger: gameBarWidgetLogger,
     widgetPackageFamilyName: DASHBOARD_WIDGET_PACKAGE_FAMILY_NAME,

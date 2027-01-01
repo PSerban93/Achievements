@@ -53,7 +53,12 @@ public sealed partial class DashboardView : UserControl
     private DateTime _enterUntil;
 
     /// <summary>Raised to open the full-screen page from the widget, and to close it.</summary>
+    /// <summary>R3: from the widget to full screen and back.</summary>
     public event Action? FullScreenRequested;
+    public event Action? CloseRequested;
+    public event Action<Place>? NotificationOpened;
+    private Place? _target;
+    private bool _fromNotification;
 
     public DashboardView()
     {
@@ -116,9 +121,76 @@ public sealed partial class DashboardView : UserControl
             return;
         }
         _session = new CancellationTokenSource();
+        _buttonsFrom = Environment.TickCount64;
+        _openerReleased = false;
         _poll.Start();
         _sounds.SetActive(true);
         await RefreshAsync();
+    }
+
+    public Place? CurrentPlace => _openGame is null ? null : new(_openGame, _rows.ElementAtOrDefault(_detail)?.Id ?? "");
+
+    /// <summary>Game Bar has opened: Achievements may have a page to show, such as the trophy just earned.</summary>
+    public async void Shown()
+    {
+        using var timeout = new CancellationTokenSource(3000);
+        try
+        {
+            if ((await _client.WidgetShownAsync(timeout.Token))?.Open is not { } open) return;
+            if (open.FullScreen) NotificationOpened?.Invoke(open);
+            else GoTo(open, false);
+        }
+        catch (OperationCanceledException) { /* Too late to be useful. */ }
+    }
+
+    public async Task CloseGameBarAsync()
+    {
+        using var timeout = new CancellationTokenSource(1500);
+        try { await _client.CloseGameBarAsync(timeout.Token); }
+        catch (OperationCanceledException) { /* The user can still close it. */ }
+    }
+
+    public async Task<bool> ReturnToWidgetAsync()
+    {
+        using var timeout = new CancellationTokenSource(1000);
+        try { return await _client.ReturnToWidgetAsync(CurrentPlace, timeout.Token) is not null; }
+        catch (OperationCanceledException) { return false; }
+    }
+
+    /// <summary>After a notification, B on the trophy goes straight back to the game.</summary>
+    public void GoTo(Place place, bool fromNotification)
+    {
+        _target = place;
+        _fromNotification = fromNotification;
+        if (_library is not null) ShowTarget();
+    }
+
+    private void ShowTarget()
+    {
+        if (_target is not { } target) return;
+        if (!_tiles.Any(game => game.ConfigName == target.ConfigName)) { _target = null; _fromNotification = false; return; }
+        if (_openGame != target.ConfigName)
+        {
+            HideDetail();
+            OpenGame(target.ConfigName);
+            return;
+        }
+        if (target.TrophyId.Length > 0) _filter = 0;
+        ShowGame();
+        if (_session is { } session && _fromNotification) _ = ReloadAsync(target.ConfigName, session.Token);
+    }
+
+    // The saved list may be older than the trophy.
+    private async Task ReloadAsync(string configName, CancellationToken token)
+    {
+        try { await LoadGameAsync(configName, token); } catch (OperationCanceledException) { /* Hidden while waiting. */ }
+    }
+
+    private void HideDetail()
+    {
+        _detail = -1;
+        Find<Grid>("Detail").Opacity = 0;
+        Find<Grid>("Detail").Visibility = Visibility.Collapsed;
     }
 
     /// <summary>The user opened the page again while it was still behind the game.</summary>
@@ -158,6 +230,7 @@ public sealed partial class DashboardView : UserControl
                 if (library.Language != _library?.Language) { _text = new Strings(library.Language); Localize(); }
                 _library = library;
                 ShowLibrary();
+                ShowTarget();
             }
             if (response is not null && _openGame is { } open) await LoadGameAsync(open, session.Token);
             UpdateConnection();
@@ -398,6 +471,14 @@ public sealed partial class DashboardView : UserControl
 
         var position = Math.Max(0, _rows.FindIndex(trophy => trophy.Id == selected));
         Fill(list, _rows.Count, position, _detail < 0);
+        if (_target is { } target && target.ConfigName == _openGame)
+        {
+            _target = null;
+            var index = _rows.FindIndex(trophy => trophy.Id == target.TrophyId);
+            if (index >= 0) { OpenDetail(index); return; }
+            _fromNotification = false;
+            if (_detail >= 0) { HideDetail(); ShowHints(); }
+        }
         if (_detail < 0) return;
         _detail = position;
         ShowDetail();
@@ -501,9 +582,7 @@ public sealed partial class DashboardView : UserControl
         _sounds.Play(Sound.Back);
         var index = _detail;
         _detail = -1;
-        var detail = Find<Grid>("Detail");
-        detail.Opacity = 0;
-        detail.Visibility = Visibility.Collapsed;
+        HideDetail();
         ShowHints();
         // Rebuild the rows: a trophy may have been revealed.
         Fill(Find<ListView>("Trophies"), _rows.Count, index, true);
@@ -604,7 +683,7 @@ public sealed partial class DashboardView : UserControl
         if (key is not (VirtualKey.GamepadRightThumbstickButton or VirtualKey.F11 or VirtualKey.GamepadB
             or VirtualKey.Escape or VirtualKey.Back or VirtualKey.GoBack)) return false;
         var now = Environment.TickCount64;
-        var opener = _fullScreen && !_openerReleased && key is (VirtualKey.GamepadRightThumbstickButton or VirtualKey.F11);
+        var opener = !_openerReleased && key is (VirtualKey.GamepadRightThumbstickButton or VirtualKey.F11);
         var last = _pressed.TryGetValue(key, out var time) ? time : opener ? _buttonsFrom : long.MinValue / 2;
         _pressed[key] = now;
         // "wasDown" alone is not enough: the release may have gone to another window.
@@ -621,7 +700,10 @@ public sealed partial class DashboardView : UserControl
         {
             switch (key)
             {
-                case VirtualKey.GamepadB or VirtualKey.Escape or VirtualKey.Back or VirtualKey.GoBack: CloseDetail(); return true;
+                case VirtualKey.GamepadB or VirtualKey.Escape or VirtualKey.Back or VirtualKey.GoBack:
+                    if (_fromNotification) CloseRequested?.Invoke();
+                    else CloseDetail();
+                    return true;
                 case VirtualKey.GamepadA or VirtualKey.Enter or VirtualKey.Space: Reveal(); return true;
                 case VirtualKey.GamepadDPadLeft or VirtualKey.GamepadLeftThumbstickLeft or VirtualKey.Left or VirtualKey.GamepadLeftTrigger: Step(-1); return true;
                 case VirtualKey.GamepadDPadRight or VirtualKey.GamepadLeftThumbstickRight or VirtualKey.Right or VirtualKey.GamepadRightTrigger: Step(1); return true;
@@ -630,7 +712,7 @@ public sealed partial class DashboardView : UserControl
         }
         if (_openGame is null)
         {
-            if (_fullScreen && key is (VirtualKey.GamepadB or VirtualKey.GoBack or VirtualKey.Escape)) { FullScreenRequested?.Invoke(); return true; }
+            if (_fullScreen && key is (VirtualKey.GamepadB or VirtualKey.GoBack or VirtualKey.Escape)) { CloseRequested?.Invoke(); return true; }
             if (key is not (VirtualKey.GamepadY or VirtualKey.M)) return false;
             _sounds.Toggle();
             _sounds.Play(Sound.Change);
@@ -677,13 +759,13 @@ public sealed partial class DashboardView : UserControl
     private void ShowHints()
     {
         (string, string, VirtualKey?) back = ("B", "back", VirtualKey.GamepadB), browse = ("◄ ►", "browse", null);
-        (string, string, VirtualKey?) screen = ("R3", _fullScreen ? "close" : "full-screen", VirtualKey.GamepadRightThumbstickButton);
+        (string, string, VirtualKey?) screen = ("R3", _fullScreen ? "game-bar" : "full-screen", VirtualKey.GamepadRightThumbstickButton);
         Hints(Find<StackPanel>("Hints"), _openGame is null
-            ? [("A", "open", null), ("Y", _sounds.Enabled ? "sound-on" : "sound-off", VirtualKey.GamepadY), screen]
+            ? [("A", "open", null), ("Y", _sounds.Enabled ? "sound-on" : "sound-off", VirtualKey.GamepadY), screen, .. _fullScreen ? [back] : Array.Empty<(string, string, VirtualKey?)>()]
             : [("A", "open", null), ("X", "filter", VirtualKey.GamepadX), ("Y", "order", VirtualKey.GamepadY), screen, back]);
         Find<StackPanel>("Hints").Visibility = _detail >= 0 ? Visibility.Collapsed : Visibility.Visible;
         var reveal = _detail >= 0 && _detail < _rows.Count && IsConcealed(_rows[_detail]);
-        Hints(Find<StackPanel>("DetailHints"), reveal ? [("A", "reveal", VirtualKey.GamepadA), browse, back] : [browse, back]);
+        Hints(Find<StackPanel>("DetailHints"), reveal ? [("A", "reveal", VirtualKey.GamepadA), browse, screen, back] : [browse, screen, back]);
     }
 
     private void Hints(StackPanel panel, (string Button, string Text, VirtualKey? Key)[] hints)

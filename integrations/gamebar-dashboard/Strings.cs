@@ -27,7 +27,7 @@ public sealed class Strings
         ["ultra-rare"] = ("Ultra rare", "Ultra raro"), ["very-rare"] = ("Very rare", "Molto raro"), ["rare"] = ("Rare", "Raro"), ["common"] = ("Common", "Comune"),
         ["open"] = ("Open", "Apri"), ["back"] = ("Back", "Indietro"), ["filter"] = ("Filter", "Filtro"), ["order"] = ("Sort", "Ordina"),
         ["browse"] = ("Previous / next", "Precedente / successivo"), ["reveal"] = ("Reveal", "Rivela"),
-        ["full-screen"] = ("Full screen", "Schermo intero"), ["close"] = ("Close", "Chiudi"),
+        ["full-screen"] = ("Full screen", "Schermo intero"), ["game-bar"] = ("Game Bar", "Game Bar"),
         ["sound-on"] = ("Sound on", "Suoni attivi"), ["sound-off"] = ("Sound off", "Suoni spenti"),
         ["loading"] = ("Loading your trophies…", "Carico i tuoi trofei…"),
         ["closed"] = ("Achievements is not running", "Achievements non è aperto"),
