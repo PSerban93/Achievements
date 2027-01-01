@@ -37158,6 +37158,7 @@ function createGameBarDashboardBridge() {
       "get-library": dashboard.handle,
       "get-game": dashboard.handle,
       "show-overlay": () => gameBarDashboardOverlay.show(),
+      "open-overlay": () => gameBarDashboardOverlay.show({ open: true }),
     },
     logger: gameBarWidgetLogger,
     widgetPackageFamilyName: DASHBOARD_WIDGET_PACKAGE_FAMILY_NAME,

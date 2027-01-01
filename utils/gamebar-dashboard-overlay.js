@@ -5,6 +5,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
+const PAGE_TITLE = "Achievements Dashboard";
 const PAGE_EXECUTABLE = "achievementsdashboard.exe";
 // Full-screen windows that are never the game.
 const NOT_A_GAME = new Set([
@@ -12,9 +13,12 @@ const NOT_A_GAME = new Set([
   "applicationframehost.exe", "textinputhost.exe", "shellexperiencehost.exe",
   "searchhost.exe", "startmenuexperiencehost.exe", "lockapp.exe",
 ]);
-const POLL_MS = 400;
-// The page takes the foreground a moment after it asks for the overlay.
+const POLL_MS = 120;
+// How long a page that was just opened may take to reach the foreground.
 const START_GRACE_MS = 5000;
+// Game Bar hands the input back to the previous window while it closes, a moment after the page
+// appeared: the page counts as open only once it has stayed in front for this long.
+const SETTLE_MS = 1500;
 
 function loadNative() {
   const k = require("koffi");
@@ -33,6 +37,11 @@ function loadNative() {
     monitor: user32.func("intptr_t __stdcall MonitorFromWindow(intptr_t window, uint32_t flags)"),
     monitorInfo: user32.func("int __stdcall GetMonitorInfoW(intptr_t monitor, _Inout_ uint32_t *info)"),
     place: user32.func("int __stdcall SetWindowPos(intptr_t window, intptr_t after, int x, int y, int w, int h, uint32_t flags)"),
+    title: user32.func("int __stdcall GetWindowTextW(intptr_t window, _Out_ uint16_t *text, int size)"),
+    mouse: user32.func("void __stdcall mouse_event(uint32_t flags, uint32_t x, uint32_t y, uint32_t data, uintptr_t extra)"),
+    threadInfo: user32.func("int __stdcall GetGUIThreadInfo(uint32_t thread, _Inout_ uint8_t *info)"),
+    setForeground: user32.func("int __stdcall SetForegroundWindow(intptr_t window)"),
+    switchTo: user32.func("void __stdcall SwitchToThisWindow(intptr_t window, int restore)"),
     cloaked: dwmapi.func("int __stdcall DwmGetWindowAttribute(intptr_t window, uint32_t attribute, _Out_ uint32_t *value, uint32_t size)"),
     open: kernel32.func("intptr_t __stdcall OpenProcess(uint32_t access, int inherit, uint32_t pid)"),
     close: kernel32.func("int __stdcall CloseHandle(intptr_t handle)"),
@@ -141,11 +150,19 @@ function loadNative() {
   return {
     foreground: () => Number(f.foreground()),
     isShown: shown,
+    // A window can be in front without receiving keys or buttons.
+    hasInput: () => {
+      const info = Buffer.alloc(72);
+      info.writeUInt32LE(72, 0);
+      return !f.threadInfo(0, info) || info.readBigInt64LE(16) !== 0n;
+    },
     // The frame Windows draws around the page; the page itself is a child of it.
     findPage: () => {
       for (const window of windows()) {
-        if (text((b) => f.className(window, b, 256)) !== "ApplicationFrameWindow" || !shown(window)) continue;
+        if (text((b) => f.className(window, b, 256)) !== "ApplicationFrameWindow") continue;
         const core = f.findChild(window, 0, "Windows.UI.Core.CoreWindow", null);
+        // While Windows holds a page back, its frame is still empty.
+        if (!core && text((b) => f.title(window, b, 256)) === PAGE_TITLE) return Number(window);
         if (core && path.basename(executableOf(pidOf(core))).toLowerCase() === PAGE_EXECUTABLE) return Number(window);
       }
       return 0;
@@ -158,6 +175,12 @@ function loadNative() {
         if (executable && !NOT_A_GAME.has(path.basename(executable))) return executable;
       }
       return "";
+    },
+    // Windows often leaves a page opened from Game Bar hidden behind the game, without input.
+    // An empty input event gives this process the right to bring it forward.
+    bringToFront: (window) => {
+      f.mouse(0, 0, 0, 0, 0);
+      if (!shown(window) || !f.setForeground(window)) f.switchTo(window, 1);
     },
     setTopmost: (window, value) =>
       !!f.place(window, value ? -1 : -2, 0, 0, 0, 0, 0x0213 /* no move, size, activation or owner change */),
@@ -176,7 +199,9 @@ function loadNative() {
 function createDashboardOverlay({ stateFile, logger = null, native = null, platform = process.platform,
   now = Date.now, pollMs = POLL_MS } = {}) {
   const log = (level, event, data) => logger?.[level]?.(event, data);
-  let api = native, timer = null, page = 0, startedAt = 0, wasInFront = false, raised = false;
+  let api = native, timer = null, page = 0, startedAt = 0, raised = false;
+  let opening = false; // The user has just opened the page and it is not steadily in front yet.
+  let inFrontSince = 0, seen = false;
   let muted = readState(); // The program this module silenced, kept on disk: Windows remembers the mute.
   let searched = false;
 
@@ -219,16 +244,34 @@ function createDashboardOverlay({ stateFile, logger = null, native = null, platf
   }
   function tick() {
     try {
-      if (!page) {
-        page = api.findPage();
-        if (!page && now() - startedAt < START_GRACE_MS) return;
+      if (!page || opening) {
+        const found = api.findPage();
+        if (page && !found) { finish(); return; } // Closed again at once.
+        page = found;
       }
-      if (!page || !api.isShown(page)) { finish(); return; }
-      const inFront = api.foreground() === page;
-      if (inFront) { wasInFront = true; raise(true); silence(); }
-      // Switching to another window gives the screen and the sound back.
-      else if (wasInFront || now() - startedAt > START_GRACE_MS) { raise(false); unsilence(); }
-      else raise(true);
+      const inFront = !!page && api.foreground() === page && api.isShown(page) && (!opening || api.hasInput());
+      if (opening && !inFront && now() - startedAt > START_GRACE_MS) {
+        opening = false;
+        log("warn", "dashboard-overlay:not-in-front", { found: !!page });
+      }
+      if (inFront) {
+        if (!seen) { seen = true; inFrontSince = now(); }
+        if (opening && now() - inFrontSince >= SETTLE_MS) {
+          opening = false;
+          log("info", "dashboard-overlay:in-front", { ms: inFrontSince - startedAt });
+        }
+        raise(true);
+        silence();
+      } else if (opening) {
+        seen = false;
+        if (page) api.bringToFront(page);
+      } else if (!page || !api.isShown(page)) {
+        finish();
+      } else {
+        // Switching to another window gives the screen and the sound back.
+        raise(false);
+        unsilence();
+      }
     } catch (error) {
       log("warn", "dashboard-overlay:failed", { error: error.message });
       finish();
@@ -238,7 +281,7 @@ function createDashboardOverlay({ stateFile, logger = null, native = null, platf
     clearInterval(timer);
     timer = null;
     try { if (page) raise(false); } catch { /* The window is gone. */ }
-    page = 0; raised = false; wasInFront = false;
+    page = 0; raised = false; opening = false; seen = false;
     try { if (!unsilence()) retryLater(); } catch (error) { log("warn", "dashboard-overlay:failed", { error: error.message }); }
   }
   let retry = null;
@@ -254,12 +297,13 @@ function createDashboardOverlay({ stateFile, logger = null, native = null, platf
   }
 
   return {
-    // The page calls this while it is open; repeating it is harmless.
-    show() {
+    // The page calls this while it is open; repeating it is harmless. Only a page the user has
+    // just opened is brought forward: later it must not take the screen back by itself.
+    show({ open = false } = {}) {
       if (platform !== "win32") return { status: "ok" };
       api ||= loadNative();
-      if (timer) return { status: "ok" };
-      startedAt = now();
+      if (open) { opening = true; seen = false; startedAt = now(); }
+      if (timer) { if (open) tick(); return { status: "ok" }; }
       timer = setInterval(tick, pollMs);
       timer.unref?.();
       tick();

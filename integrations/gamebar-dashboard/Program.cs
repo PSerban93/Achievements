@@ -46,7 +46,7 @@ public sealed partial class App : Application
 
     private void ShowFullScreen()
     {
-        if (_view is not null) { Window.Current.Activate(); return; }
+        if (_view is not null) { Window.Current.Activate(); _view.Reopen(); return; }
         ApplicationView.PreferredLaunchWindowingMode = ApplicationViewWindowingMode.FullScreen;
         Show(new Frame());
         var window = ApplicationView.GetForCurrentView();

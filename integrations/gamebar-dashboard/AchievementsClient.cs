@@ -43,8 +43,12 @@ public sealed class AchievementsClient
 
     public ConnectionState State { get; private set; } = ConnectionState.Ok;
 
-    /// <summary>Keeps this page above the game and the game silent for as long as the page is in front.</summary>
-    public Task<Response?> ShowOverlayAsync(CancellationToken token) => SendAsync("show-overlay", "", "", token);
+    /// <summary>
+    /// Keeps this page above the game and the game silent for as long as the page is in front.
+    /// A page that was just opened is also brought to the front: Windows often does not do it.
+    /// </summary>
+    public Task<Response?> ShowOverlayAsync(bool opened, CancellationToken token) =>
+        SendAsync(opened ? "open-overlay" : "show-overlay", "", "", token);
 
     public Task<Response?> GetLibraryAsync(string knownRevision, CancellationToken token) =>
         SendAsync("get-library", "", knownRevision, token);
