@@ -13519,6 +13519,10 @@ module.exports = function makeWatchedFolders({
       await indexExistingConfigsSync({ recompConfigName: configName });
       const meta = getConfigMetas(item.id).find((entry) => entry.name === configName && entry.platform === "x360recomp");
       if (!meta) return;
+      // A scan running meanwhile may have attached the placeholder of the config
+      // that had no progress file yet. It would keep the real watcher out.
+      const attached = appidSaveWatchers.get(item.id), stale = attached?.get(configName);
+      if (stale && !x360Recomp.hasConfirmedProgress(stale.meta)) attached.delete(configName);
       attachWatcherForMeta(meta, { suppressInitialNotify: true, recompDiscoveredFile: live && !bootMode ? item.file : null,
         recompNotifySince: live && !bootMode ? since : 0 });
       await onRecompConfigChanged?.(result);
@@ -17973,7 +17977,7 @@ module.exports = function makeWatchedFolders({
     const current = readQuiverInstalls();
     const changed = [...current].filter(([root, stamp]) => quiverInstalls.get(root) !== stamp).map(([root]) => root);
     const removed = [...quiverInstalls.keys()].filter((root) => !current.has(root));
-    if (!changed.length && !removed.length) return;
+    if (!changed.length && !removed.length) return checkPendingQuiverInstalls();
     quiverSyncing = true;
     quiverInstalls = current;
     try {
@@ -17989,6 +17993,26 @@ module.exports = function makeWatchedFolders({
         } catch (error) {
           watcherLogger.warn("quiver:scan-failed", { root, error: error.message });
         }
+      }
+    } finally { quiverSyncing = false; }
+  }
+
+  // A port often saves the chosen game folder outside its own folder, where no
+  // watcher looks. Identify the installed ports that have no game yet again.
+  async function checkPendingQuiverInstalls() {
+    const configs = [...configIndex.values()].flat();
+    const roots = [...quiverInstalls.keys()].filter((root) => folderWatchers.has(normalizeRoot(root)) && !isPathBlocked(root) &&
+      fs.existsSync(root) && !configs.some((meta) => ["ps4_recomp_install_root", "ps3_recomp_install_root", "x360_recomp_install_root",
+        "pc_port_install_root"].some((field) => meta[field] && isPathInsideRoot(root, meta[field]))));
+    if (!roots.length) return;
+    quiverSyncing = true;
+    try {
+      const scope = createDedicatedDiscoveryScope();
+      for (const root of roots) {
+        const found = await scope.probe(root);
+        if (!found?.discovery?.games?.length) continue;
+        watcherLogger.info("quiver:game-identified", { root, platform: found.platform });
+        await scanRootOnce(root, { suppressInitialNotify: true, promoteSingleGeneratedInitialNotify: true });
       }
     } finally { quiverSyncing = false; }
   }
