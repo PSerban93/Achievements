@@ -19,7 +19,7 @@ public enum SoundMode { All, Effects, Off }
 public sealed class Sounds
 {
     private const string Setting = "sounds", ModeSetting = "sound-mode";
-    private const double MusicVolume = 0.35;
+    private const double MusicVolume = 0.26;
     private readonly Dictionary<Sound, AudioFileInputNode> _nodes = [];
     private AudioFileInputNode? _ambient;
     private AudioGraph? _graph;

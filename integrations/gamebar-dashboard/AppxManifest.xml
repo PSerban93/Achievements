@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10" xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10" xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3" IgnorableNamespaces="uap uap3">
-  <Identity Name="Achievements.GameBarDashboard" Publisher="CN=Achievements Dashboard" Version="1.4.0.0" ProcessorArchitecture="x64" />
+  <Identity Name="Achievements.GameBarDashboard" Publisher="CN=Achievements Dashboard" Version="1.4.1.0" ProcessorArchitecture="x64" />
   <Properties>
     <DisplayName>Achievements Dashboard</DisplayName>
     <PublisherDisplayName>Achievements</PublisherDisplayName>
