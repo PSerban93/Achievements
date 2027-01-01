@@ -6,6 +6,7 @@ const path = require("path");
 const chokidar = require("chokidar");
 const platformSources = require("./platform-source-contexts");
 const nemirtingasEpicStats = require("./nemirtingas-epic-stats");
+const quiverLauncher = require("./quiver-launcher");
 const { createWatchedFileChangeGuard } = require("./watched-file-change-guard");
 const achievementLockRuntime = require("./achievement-lock-runtime");
 const { createLogger } = require("./logger");
@@ -738,6 +739,7 @@ module.exports = function makeWatchedFolders({
 }) {
   let DEFAULT_WATCH_ROOTS = process.platform === "win32" ? WINDOWS_DEFAULT_WATCH_ROOTS : [];
   let DEFAULT_WATCH_SET = new Set(DEFAULT_WATCH_ROOTS.map(p => { try { return fs.realpathSync(p); } catch { return p; } }));
+  let quiverInstalls = new Map(), quiverTimer = null, quiverSyncing = false;
   let sourceContexts = [], sourceRefresh = null;
   let platformRootPresence = new Map();
   const sourceAbort = new AbortController();
@@ -3158,9 +3160,11 @@ module.exports = function makeWatchedFolders({
       : [];
     const blocked = getBlockedFoldersSet();
 
+    const quiverRoots = new Set(quiverLauncher.installs().map(({ root }) => normalizePrefPath(root)));
     const seen = new Map();
     [
       ...DEFAULT_WATCH_ROOTS,
+      ...quiverRoots,
       ...userFolders,
       ...userBlockedFolders
         .map(normalizePrefPath)
@@ -3183,7 +3187,8 @@ module.exports = function makeWatchedFolders({
           path: real,
           blocked: isNormalizedPathBlocked(real, blocked),
           exists,
-          isDefault: DEFAULT_WATCH_SET.has(real),
+          // Folders listed by Quiver Launcher can be ignored, but not removed here.
+          isDefault: DEFAULT_WATCH_SET.has(real) || quiverRoots.has(real),
         });
       });
     return Array.from(seen.values());
@@ -11772,7 +11777,7 @@ module.exports = function makeWatchedFolders({
       for (const meta of metas) for (const file of meta.ps3_recomp_settings_files || []) addPath(file, true);
     } else if (platform === "pcports") {
       if (require("./larp-achievements").isLauncherRoot(rootPath)) {
-        for (const name of ["AmericasLauncher.exe", "vodka-launcher.exe", "larp-launcher.exe", "launcher-config.json", "vodka-portable.txt", "lmb.toml", "bin/version.json", "recomplauncher.json"]) addPath(path.join(rootPath, name), true);
+        for (const name of ["AmericasLauncher.exe", "vodka-launcher.exe", "larp-launcher.exe", "WingVIn.exe", "config.toml", "gui.json", "launcher-config.json", "vodka-portable.txt", "lmb.toml", "bin/version.json", "recomplauncher.json"]) addPath(path.join(rootPath, name), true);
         for (const game of games) for (const file of game.identityFiles || []) addPath(file, true);
       }
       for (const relative of ["Data/Languages", "Mods/Languages", "Data/Achievements"]) {
@@ -13514,6 +13519,10 @@ module.exports = function makeWatchedFolders({
       await indexExistingConfigsSync({ recompConfigName: configName });
       const meta = getConfigMetas(item.id).find((entry) => entry.name === configName && entry.platform === "x360recomp");
       if (!meta) return;
+      // A scan running meanwhile may have attached the placeholder of the config
+      // that had no progress file yet. It would keep the real watcher out.
+      const attached = appidSaveWatchers.get(item.id), stale = attached?.get(configName);
+      if (stale && !x360Recomp.hasConfirmedProgress(stale.meta)) attached.delete(configName);
       attachWatcherForMeta(meta, { suppressInitialNotify: true, recompDiscoveredFile: live && !bootMode ? item.file : null,
         recompNotifySince: live && !bootMode ? since : 0 });
       await onRecompConfigChanged?.(result);
@@ -14050,6 +14059,7 @@ module.exports = function makeWatchedFolders({
         watcherLogger.warn("recomp:source:pending", { root: rootPath, platform: sourceContract.platform, errors: sourceContract.errors });
         return { handled: true, platform: sourceContract.platform || "recomp-source", pending: true };
       }
+      if (isQuiverOnlyRoot(rootPath)) return { handled: true, platform: "recomp-source", pending: true };
     }
     const scanStartedAt = Date.now();
     const scanTelemetry = {
@@ -16388,7 +16398,7 @@ module.exports = function makeWatchedFolders({
       opts.dedicatedInstallation,
     );
     const larpSettingsStates = require("./larp-achievements").isLauncherRoot(root)
-      ? new Map(["lmb.toml", "launcher-config.json"].map(name => {
+      ? new Map(["lmb.toml", "launcher-config.json", "config.toml", "gui.json"].map(name => {
           const file = path.join(root, name);
           return [normalizePrefPath(file), JSON.stringify(require("./larp-launcher-contexts").identityFileState(file))];
         })) : new Map();
@@ -17628,6 +17638,7 @@ module.exports = function makeWatchedFolders({
           schedule(looksRpcs3 ? { scanReason: "watch:rpcs3-directory", triggerFile: dir, triggerEvent: "addDir" } : null);
           return;
         }
+        if (isQuiverOnlyRoot(root)) return;
 
         if (typeof generateConfigForAppId === "function") {
           const gpdCandidate = path.join(dir, `${base}.gpd`);
@@ -17946,6 +17957,71 @@ module.exports = function makeWatchedFolders({
       stopped: toStop.length,
       startsDeferred: deferStarts,
     };
+  }
+
+  const readQuiverInstalls = () =>
+    new Map(quiverLauncher.installs().map(({ root, stamp }) => [normalizePrefPath(root), stamp]));
+
+  // A folder watched only because Quiver Launcher lists it. It holds a port, so
+  // its numbered folders (toolchains, console saves) are never Steam app IDs.
+  function isQuiverOnlyRoot(inputRoot) {
+    const root = normalizePrefPath(inputRoot);
+    if (!quiverInstalls.has(root)) return false;
+    const own = readPrefsSafe().watchedFolders;
+    return !(Array.isArray(own) ? own : []).some((folder) => normalizePrefPath(folder) === root);
+  }
+
+  // Follow ports that Quiver Launcher installs, updates, moves or removes.
+  async function syncQuiverInstalls() {
+    if (quiverSyncing || bootMode || rescanInProgress.value || isBootOnboardingPending()) return;
+    const current = readQuiverInstalls();
+    const changed = [...current].filter(([root, stamp]) => quiverInstalls.get(root) !== stamp).map(([root]) => root);
+    const removed = [...quiverInstalls.keys()].filter((root) => !current.has(root));
+    if (!changed.length && !removed.length) return checkPendingQuiverInstalls();
+    quiverSyncing = true;
+    quiverInstalls = current;
+    try {
+      watcherLogger.info("quiver:installs-changed", { changed, removed });
+      const allowed = new Set(getWatchedFolders().map(normalizeRoot));
+      for (const root of removed) if (!allowed.has(normalizeRoot(root))) stopFolderWatcher(root);
+      for (const root of changed) {
+        // A folder that is missing for now is picked up by the missing-root poller.
+        if (!allowed.has(normalizeRoot(root))) continue;
+        try {
+          await startFolderWatcher(root, { initialScan: false });
+          await scanRootOnce(root, { suppressInitialNotify: true, promoteSingleGeneratedInitialNotify: true });
+        } catch (error) {
+          watcherLogger.warn("quiver:scan-failed", { root, error: error.message });
+        }
+      }
+    } finally { quiverSyncing = false; }
+  }
+
+  // A port often saves the chosen game folder outside its own folder, where no
+  // watcher looks. Identify the installed ports that have no game yet again.
+  async function checkPendingQuiverInstalls() {
+    const configs = [...configIndex.values()].flat();
+    const roots = [...quiverInstalls.keys()].filter((root) => folderWatchers.has(normalizeRoot(root)) && !isPathBlocked(root) &&
+      fs.existsSync(root) && !configs.some((meta) => ["ps4_recomp_install_root", "ps3_recomp_install_root", "x360_recomp_install_root",
+        "pc_port_install_root"].some((field) => meta[field] && isPathInsideRoot(root, meta[field]))));
+    if (!roots.length) return;
+    quiverSyncing = true;
+    try {
+      const scope = createDedicatedDiscoveryScope();
+      for (const root of roots) {
+        const found = await scope.probe(root);
+        if (!found?.discovery?.games?.length) continue;
+        watcherLogger.info("quiver:game-identified", { root, platform: found.platform });
+        await scanRootOnce(root, { suppressInitialNotify: true, promoteSingleGeneratedInitialNotify: true });
+      }
+    } finally { quiverSyncing = false; }
+  }
+
+  function startQuiverPolling() {
+    if (quiverTimer) return;
+    quiverTimer = setInterval(() => { void syncQuiverInstalls().catch((error) =>
+      watcherLogger.warn("quiver:sync-failed", { error: error.message })); }, 5000);
+    quiverTimer.unref?.();
   }
 
   // ——— IPC ———
@@ -18828,6 +18904,7 @@ module.exports = function makeWatchedFolders({
             }),
           );
         } catch {}
+        quiverInstalls = readQuiverInstalls();
         const rootsForBootScan = getWatchedFolders();
         bootProgressTotal = Math.max(7, rootsForBootScan.length + 7);
 
@@ -19083,6 +19160,7 @@ module.exports = function makeWatchedFolders({
         );
         try {
           await runTimedBootPhase("starting-background-pollers", async () => {
+            startQuiverPolling();
             startLumaPlayDiscoveryPolling();
             if (BOOT_PHASE_SETTLE_DELAY_MS > 0) {
               await sleep(BOOT_PHASE_SETTLE_DELAY_MS);
@@ -19495,6 +19573,7 @@ module.exports = function makeWatchedFolders({
       stopLumaPlayDiscoveryPolling();
       stopBootOnboardingAttentionLoop();
       stopMissingRootPoller();
+      clearInterval(quiverTimer);
       for (const entry of folderWatchers.values()) {
         entry.stopped = true;
         entry.rescanQueued = false;

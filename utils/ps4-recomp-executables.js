@@ -43,6 +43,18 @@ function unique(files) {
   return values.size === 1 ? [...values.values()][0] : "";
 }
 
+// Packages can ship small tools beside the game. These ports name the game's
+// own executable "<port>-probe".
+function gameRuntime(files) {
+  return unique(files) || unique(files.filter((file) => /(?:^|[-_])probe\.exe$/i.test(path.basename(file))));
+}
+
+// The program that the installation's own manifest starts.
+function manifestProgram(root, files) {
+  const { contexts } = require("./recomp-launcher-installation").read(root);
+  return contexts.length === 1 && files.find((file) => samePath(file, contexts[0].executable)) || "";
+}
+
 function launcher(root, port, files) {
   if (port.launcher) return files.find((file) => path.basename(file).toLowerCase() === port.launcher.toLowerCase()) || "";
   if (files.length <= 1) return files[0] || "";
@@ -61,7 +73,7 @@ function launcher(root, port, files) {
       if (declared) declarations.push(file);
     }
   }
-  return unique(declarations);
+  return unique(declarations) || manifestProgram(root, files);
 }
 
 function literalRuntime(root, source) {
@@ -82,10 +94,18 @@ function literalRuntime(root, source) {
 function discover(root, port, { titleId = "", legacyProcessName = "", declaredRuntime = "" } = {}) {
   if (port.port === "lantern") return { executable: port.launcher || "", defaultArguments: port.lanternArguments,
     processName: path.basename(port.lanternRuntime), runtimeExecutable: port.lanternRuntime };
+  if (port.dedicatedRuntime) return { executable: port.launcher, defaultArguments: "",
+    processName: path.basename(port.dedicatedRuntime), runtimeExecutable: port.dedicatedRuntime };
   if (port.recompLauncherExecutable || port.recompSourceRuntime || port.sourceContractContext) {
     const launcher = require("./recomp-launcher-installation");
+    // The declared program can be a launcher with the game's own executable in
+    // bin/ or out/. Follow that one when it is the only candidate there.
+    const selector = port.recompLauncherSelector;
+    const native = port.recompSourceRuntime || port.sourceContractContext || selector?.shared || Object.keys(selector?.paths || {}).length ? "" :
+      gameRuntime(["bin", "out"].flatMap((folder) => candidates(root, folder)).filter((file) => !samePath(file, port.recompLauncherExecutable)));
+    const runtime = port.recompSourceRuntime || native || port.recompLauncherExecutable;
     return { executable: port.recompLauncherCanLaunch ? path.relative(root, port.recompLauncherExecutable) : "",
-      runtimeExecutable: port.recompSourceRuntime || port.recompLauncherExecutable, processName: path.basename(port.recompSourceRuntime || port.recompLauncherExecutable),
+      runtimeExecutable: runtime, processName: path.basename(runtime),
       defaultArguments: port.recompLauncherCanLaunch ? launcher.quoteArguments(port.recompLauncherArgs) : "", recompLauncher: true,
       recompLauncherSelector: port.recompLauncherSelector };
   }
@@ -113,7 +133,7 @@ function discover(root, port, { titleId = "", legacyProcessName = "", declaredRu
   const declared = declarations.some((item) => item.declared);
   const runtimeCandidates = declared ? declarations.flatMap((item) => item.files) :
     ["bin", "out"].flatMap((folder) => candidates(root, folder));
-  const runtime = unique(runtimeCandidates.filter((file) => !samePath(file, entry)));
+  const runtime = gameRuntime(runtimeCandidates.filter((file) => !samePath(file, entry)));
   return { executable: entry ? path.relative(root, entry) : "",
     processName: runtime ? path.basename(runtime) : "", runtimeExecutable: runtime, defaultArguments };
 }

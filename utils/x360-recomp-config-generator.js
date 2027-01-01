@@ -182,7 +182,7 @@ async function generateConfig(game, configsDir, options = {}) {
     x360_recomp_xex_path: game.xexPath, x360_recomp_metadata_paths: game.metadataPaths,
     x360_recomp_metadata_source: metadata.source, x360_recomp_catalog_title: metadata.title || game.title,
     x360_recomp_format_version: 2,
-    language: existing?.data.language || "english" };
+    ...(existing?.data.language ? { language: existing.data.language } : {}) };
   const progressState = applyProgressSources(game, data, existing?.data);
   if (!existing && game.launcherContext && (Object.keys(game.launcherContext.env).length || game.launcherContext.launchComplete === false)) data.executable = "";
   if (data.x360_recomp_adapter === "evac") evac.syncProfileLaunch(data, data.x360_recomp_profile);

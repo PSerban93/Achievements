@@ -68,14 +68,56 @@ function gameRootFor(file) {
   }
   return "";
 }
+const hasTrophies = dir => regular(path.join(dir, "PARAM.SFO")) && fs.existsSync(path.join(dir, "TROPDIR"));
+// A port may keep the console's own disk layout and declare only where it is:
+// "[paths] hdd0" (hard disk) and "vfs" (disc) in its settings file. Setup can
+// link those folders to the player's dump instead of copying it. The title's
+// PARAM.SFO supplies the identity; the disk's user folder its progress.
+function virtualDisk(context, options) {
+  for (const { file, format } of context.configs || []) {
+    const folder = key => {
+      const value = launcherInstallation.configValue(file, format, `paths/${key}`, options);
+      return typeof value === "string" && value.trim() && !/[\0\r\n]/.test(value) ? path.resolve(path.dirname(file), value.trim()) : "";
+    };
+    const root = folder("hdd0"), disc = folder("vfs");
+    if (!root || !launcherInstallation.allowed(root, options)) continue;
+    const title = dir => {
+      if (options.isBlocked?.(dir)) return "";
+      try { dir = fs.realpathSync.native(dir); } catch { return ""; }
+      return launcherInstallation.allowed(dir, options) && hasTrophies(dir) ? dir : "";
+    };
+    const inserted = disc && title(path.join(disc, "PS3_GAME"));
+    if (inserted) return { root, file, games: [inserted] };
+    const gameFolder = path.join(root, "game");
+    if (!fs.existsSync(gameFolder)) continue;
+    // Skip save/install data folders such as BCES00000-DATA.
+    const games = [...new Set(fs.readdirSync(gameFolder)
+      .filter(name => /^[A-Z]{4}\d{5}$/.test(name) && launcherInstallation.acceptsIdentity(context, name))
+      .map(name => title(path.join(gameFolder, name))).filter(Boolean))];
+    if (games.length) return { root, file, games };
+  }
+  return null;
+}
+function virtualDiskProgress(disk, setId) {
+  const home = path.join(disk.root, "home"), name = `${setId.slice(0, 9)}.json`;
+  const users = !fs.existsSync(home) ? [] : fs.readdirSync(home, { withFileTypes: true })
+    .filter(entry => entry.isDirectory() && /^\d{8}$/.test(entry.name)).map(entry => path.join(home, entry.name, "trophy"));
+  const written = users.map(folder => path.join(folder, name)).filter(regular);
+  if (written.length > 1) throw new Error("Multiple PS3 users have progress for one trophy set");
+  if (written.length) return written[0];
+  // Before the first unlock, accept the only user's folder unless it already
+  // holds the console's encrypted per-set directories: that is another format.
+  const pending = users.filter(folder => fs.existsSync(folder) && !fs.existsSync(path.join(folder, setId)));
+  return users.length === 1 && pending.length === 1 ? path.join(pending[0], name) : "";
+}
 function detectGames(root, options = {}) {
   root = path.resolve(root);
   if (options.isBlocked?.(root)) return [];
   const legacyLaunch = launchContract(root);
   if (!legacyLaunch && !options.launcherContext) {
     const declared = launcherInstallation.read(root, options);
-    const contexts = declared.contexts.filter(context => (!context.platform || context.platform === "ps3recomp") && launcherInstallation.gameDirectories(context, options)
-      .some(dir => regular(path.join(dir, "PARAM.SFO")) && fs.existsSync(path.join(dir, "TROPDIR"))));
+    const contexts = declared.contexts.filter(context => (!context.platform || context.platform === "ps3recomp") &&
+      (launcherInstallation.gameDirectories(context, options).some(hasTrophies) || !!virtualDisk(context, options)));
     if (contexts.length) {
       const games = contexts.flatMap(launcherContext => detectGames(root, { ...options, launcherContext }));
       const identities = games.map(game => game.appid);
@@ -90,8 +132,10 @@ function detectGames(root, options = {}) {
     requiresEnvironment: Object.keys(context.env).length > 0 || context.launchComplete === false } : null);
   const candidates = new Set(), settings = context ? [...context.files] : [];
   if (context) for (const dir of launcherInstallation.gameDirectories(context, options)) {
-    if (regular(path.join(dir, "PARAM.SFO")) && fs.existsSync(path.join(dir, "TROPDIR"))) candidates.add(dir);
+    if (hasTrophies(dir)) candidates.add(dir);
   }
+  const disk = context && !candidates.size ? virtualDisk(context, options) : null;
+  if (disk) { for (const dir of disk.games) candidates.add(dir); settings.push(disk.file); }
   for (const file of launch?.arguments || []) {
     if (/\.(?:elf|bin)$/i.test(file)) { const candidate = gameRootFor(file); if (candidate) candidates.add(candidate); }
   }
@@ -137,7 +181,8 @@ function detectGames(root, options = {}) {
       const declared = context.saves.filter(file => path.basename(file).toUpperCase() === `${set.id.slice(0, 9)}.JSON`);
       if (declared.length > 1) throw new Error("Multiple declared JSON sources for one PS3 trophy set");
       if (declared.length) progressFile = declared[0];
-      else if (!readSnapshot(progressFile).valid) return null;
+      else if (disk && (progressFile = virtualDiskProgress(disk, set.id))) { /* The runtime's own user folder. */ }
+      else if (!progressFile || !readSnapshot(progressFile).valid) return null;
       // SFO/TRP proves the title, not a particular runtime's persistence.
       // Without a declared JSON file or a valid observed snapshot, another
       // PS3 implementation may use a completely unsupported native format.
@@ -288,7 +333,7 @@ async function generateConfigImpl(game, configsDir, options = {}) {
     ps3_recomp_install_root: game.installRoot, ...progressConfig(game, previous), executable: previous.executable || (!game.launch?.requiresEnvironment ? game.launch?.executable : "") || "",
     process_name: previous.process_name || (game.launch?.executable ? path.basename(game.launch.executable) : ""),
     arguments: previous.arguments ?? (game.launch?.fromRecompLauncher && !game.launch.requiresEnvironment ? launcherInstallation.quoteArguments(game.launch.arguments) : ""),
-    ...(game.launch?.fromRecompLauncher && !existing ? { working_directory: game.launch.cwd } : {}), language: previous.language || "english" };
+    ...(game.launch?.fromRecompLauncher && !existing ? { working_directory: game.launch.cwd } : {}), ...(previous.language ? { language: previous.language } : {}) };
   if (!existing && !game.launch?.fromRecompLauncher) await require("./game-executable-finder").autoFindExecutable(config);
   cancel(); options.onProgress?.({ phase: "finalizingConfig", percent: 90, appid: game.appid, itemName: game.title });
   const configUpdated = changedWrite(path.join(configsDir, `${name}.json`), config);

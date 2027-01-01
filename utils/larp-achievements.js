@@ -137,12 +137,13 @@ function discoverGames(root, options = {}) {
         fail("LARP_MOD_MISSING", `No compatible achievement mod is configured for '${context.runnerId}'`);
       }
       progressFile = nativeFiles.json;
-      launcher.allowed(nativeFiles.txt, options);
+      const format = context.launcherKind === "wingvin" ? native.WINGVIN_FORMAT : native.FORMAT;
+      if (nativeFiles.txt) launcher.allowed(nativeFiles.txt, options);
       if (fs.existsSync(progressFile)) {
-        const parsed = native.parse(progressFile, {}, { ...options, appid: APPID });
+        const parsed = native.parse(progressFile, {}, { ...options, appid: APPID, format, profile: context.profile });
         if (!parsed.valid) fail("LARP_PROGRESS_INVALID", parsed.error);
       }
-      content = native.metadata();
+      content = native.metadata(format);
     }
     if (options.isBlocked?.(progressFile) || options.isBlocked?.(gameExecutable)) fail("LARP_PATH_BLOCKED", `Blocked Larp source: ${progressFile}`);
     const identityFiles = [...new Set([...(context.identityFiles || sourceFiles), manifestFile, gameExecutable, gameDirFile, ...(content.files || [])])];
@@ -198,8 +199,8 @@ async function generateConfig(game, configsDir, options = {}) {
   const cancelled = () => options.isCancelled?.() === true;
   if (cancelled()) fail("LARP_CANCELLED", "Larp generation cancelled");
   const contextFingerprint = fingerprint(game);
-  const executableHash = await validateExecutable(game), content = game.modKind === require("./larp-native-achievements").FORMAT
-    ? require("./larp-native-achievements").metadata({ ...options, configsDir }) : metadata(game.mod, { ...options, progressDirectory: path.dirname(game.progressFile) });
+  const executableHash = await validateExecutable(game), content = require("./larp-native-achievements").native({ pc_port_mod_format: game.modKind })
+    ? require("./larp-native-achievements").metadata(game.modKind) : metadata(game.mod, { ...options, progressDirectory: path.dirname(game.progressFile) });
   const { entries, sha256 } = content;
   if (fingerprint(game) !== contextFingerprint) fail("LARP_CONTEXT_CHANGED", "The launcher configuration changed during generation; rescan the launcher folder");
   fs.mkdirSync(configsDir, { recursive: true });
@@ -253,7 +254,7 @@ async function generateConfig(game, configsDir, options = {}) {
     runnerRoot: context.runnerRoot, runnerExecutable: exe, discoveryRoot: context.discoveryRoot || game.discoveryRoot,
     launcherExecutable: context.launcherExecutable, launcherArguments: context.launcherArguments || "",
     gameExecutable: game.gameExecutable, workingDirectory: context.workingDirectory,
-      launchArgs: context.launchArgs || 'run "{gameExe}" --execute',
+      launchArgs: context.inProcess ? "" : context.launchArgs || 'run "{gameExe}" --execute', ...(context.inProcess ? { inProcess: true } : {}),
       bindings: require("./larp-launcher-contexts").bindings([...(context.identityFiles || game.identityFiles), game.gameExecutable]),
     configSelector: context.launcherKind === "lmb" ? path.join(context.runnerRoot, "lmb.toml") : undefined })));
   const retainedContexts = (previous.pc_port_runner_contexts || []).filter(context =>
@@ -272,13 +273,14 @@ async function generateConfig(game, configsDir, options = {}) {
     pc_port_identity_files: [...new Set([...(retainedContexts.length ? previous.pc_port_identity_files || [] : []), ...game.identityFiles])],
     pc_port_mod_file: game.mod, pc_port_mod_format: content.kind, pc_port_metadata_source: content.source, pc_port_mod_sha256: sha256,
     pc_port_external_pack: content.externalPack === true,
+    ...(game.profile ? { pc_port_profile: game.profile } : {}),
     pc_port_english_source: definitions.englishSource?.url || "",
     pc_port_executable_sha256: executableHash, save_path: game.progressFile,
     achievement_source: { provider: PROVIDER, version: 1, ...(content.native ? { format: content.kind } : {}) }, game_path: game.installRoot,
     ...(content.native ? { native_platinum: true } : {}),
     executable: previous.executable || game.launcherExecutable || path.join(game.launcherRoot, "AmericasLauncher.exe"),
     arguments: previous.executable ? previous.arguments || "" : game.launcherArguments || "",
-    process_name: processNames.length === 1 ? processNames[0] : processNames, language: previous.language || "english" };
+    process_name: processNames.length === 1 ? processNames[0] : processNames, ...(previous.language ? { language: previous.language } : {}) };
   const configUpdated = changedWrite(path.join(configsDir, `${name}.json`), config);
   return { ...config, config, created: !existing, configUpdated, schemaUpdated, schemaDir };
 }
@@ -311,8 +313,14 @@ function loadConfigSnapshot(config, previous = {}) {
   if (config.pc_port_runner_contexts?.length && !config.pc_port_runner_contexts.some(context => require("./larp-launcher-contexts").current(context.bindings))) {
     return { valid: false, snapshot: previous, error: "Larp launcher settings changed; waiting for the configured achievement source to be resolved" };
   }
-  if (require("./larp-native-achievements").native(config)) return require("./larp-native-achievements").parse(progressPath(config), previous, { appid: config.appid });
+  if (require("./larp-native-achievements").native(config)) return require("./larp-native-achievements").parse(progressPath(config), previous, { appid: config.appid,
+    format: config.achievement_source?.format, profile: config.pc_port_profile });
   return readSnapshot(progressPath(config), previous);
+}
+// Command-line text that must identify the game, for launchers that pass it.
+function processArguments(config) {
+  return config.pc_port_runner_contexts?.length && config.pc_port_runner_contexts.every(context => context.inProcess) ? [] :
+    [config.pc_port_game_executable].filter(Boolean);
 }
 function matchesProcess(config, processInfo) {
   if (!isConfig(config)) return false;
@@ -325,6 +333,7 @@ function matchesProcess(config, processInfo) {
   return contexts.some(context => {
     if (!require("./larp-launcher-contexts").current(context.bindings)) return false;
     if (!samePath(actual, context.runnerExecutable)) return false;
+    if (context.inProcess) return true;
     if (context.configSelector) {
       // LMB reads lmb.toml through its launcher without passing --config to the
       // runtime. Keep its file bindings, and validate an explicit selector only
@@ -350,4 +359,4 @@ function matchesProcess(config, processInfo) {
   });
 }
 module.exports = { PROVIDER, APPID, isConfig, isLauncherRoot, detectGame, discoverGames, metadata, fingerprint, generateConfig,
-  samePath, inside, progressPath, readSnapshot, loadConfigSnapshot, matchesProcess, definitions };
+  samePath, inside, progressPath, readSnapshot, loadConfigSnapshot, matchesProcess, processArguments, definitions };

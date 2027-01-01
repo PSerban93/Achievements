@@ -47,6 +47,7 @@ function kind(root) {
     if (executable(path.join(root, "AmericasLauncher.exe"))) return "americas";
     if (executable(path.join(root, "vodka-launcher.exe"))) return "vodka";
     if (executable(path.join(root, "larp-launcher.exe")) && lmbVersion(root)) return "lmb";
+    if (executable(path.join(root, "WingVIn.exe"))) return "wingvin";
   } catch {}
   return "";
 }
@@ -79,6 +80,7 @@ function read(root, options = {}) {
       gameExecutable: found.config.GameExe, required: [found.config.SelectedRunnerId, found.config.OneClickRunnerId].includes(context.runnerId),
       identityFiles: [...found.identityFiles], native: nativeCapability(context.runnerRoot, context.runnerExecutable, options) })) };
   }
+  if (type === "wingvin") return readWingvin(root, options);
   const env = inherited(options);
   let context;
   if (type === "vodka") {
@@ -119,6 +121,25 @@ function read(root, options = {}) {
   mods(context, options);
   return { contexts: [context], errors: [], identityFiles: context.identityFiles };
 }
+function wingvinSettings(root, options = {}) {
+  // The folder is portable: settings, profiles and achievements stay beside the program.
+  const settingsFile = path.join(root, "config.toml"), launcherFile = path.join(root, "gui.json");
+  const game = fs.existsSync(settingsFile) ? toml.parse(text(settingsFile, options)).game : "";
+  const profile = fs.existsSync(launcherFile) ? json(launcherFile, options).profile : null;
+  if (profile != null && (typeof profile !== "string" || profile.length > 256)) fail("LARP_PROGRESS_UNRESOLVED", "Invalid WingVIn profile");
+  return { game: typeof game === "string" ? game : "", profile: profile || "default" };
+}
+function readWingvin(root, options) {
+  const { game, profile } = wingvinSettings(root, options), exe = path.join(root, "WingVIn.exe");
+  if (!game) fail("LARP_GAME_MISSING", "Choose the game folder in WingVIn first");
+  const identityFiles = [path.join(root, "config.toml"), path.join(root, "gui.json"), exe];
+  for (const file of identityFiles) allowed(file, options);
+  // The launcher runs the game in its own process, without the game's path in
+  // the command line, so there is no launch template to match.
+  return { errors: [], identityFiles, contexts: [{ runnerId: "WingVIn", runnerRoot: root, runnerExecutable: exe, workingDirectory: root,
+    launcherKind: "wingvin", launcherRoot: root, launcherExecutable: exe, launchArgs: "", inProcess: true, profile,
+    gameFolder: absolute(game, "game path"), env: {}, mod: null, identityFiles, native: true }] };
+}
 function nativeCapability(root, exe, options) {
   for (const dir of [...new Set([root, path.dirname(path.dirname(exe))])]) {
     try { const version = lmbVersion(dir, options); if (version && /^(?:0\.(?:[7-9]|[1-9]\d+)|[1-9]\d*\.\d+)\./.test(version.version)) return true; }
@@ -127,6 +148,7 @@ function nativeCapability(root, exe, options) {
   return false;
 }
 function nativePaths(context, appid, options = {}) {
+  if (context.launcherKind === "wingvin") return { json: path.join(context.runnerRoot, "state", "achievements.json"), txt: "" };
   const local = options.localAppDataPath || process.env.LOCALAPPDATA || path.join(os.homedir(), ".local", "share");
   const base = context.env.LARP_DATA_DIR ? path.resolve(context.workingDirectory, context.env.LARP_DATA_DIR) : path.join(local, "larp", "data");
   return { json: path.join(base, appid.toUpperCase(), "achievements.json"), txt: path.join(base, appid.toUpperCase(), "achievements.txt") };
@@ -139,6 +161,10 @@ function identityFileState(file) {
   if (path.basename(file).toLowerCase() === "lmb.toml") {
     try { const cfg = toml.parse(text(file)); return [file, "lmb-settings", JSON.stringify({ game: cfg.meta?.game_dir,
       overrides: Object.fromEntries(Object.entries(cfg.overrides || {}).filter(([key]) => relevant.has(key.toUpperCase())).sort(([a],[b]) => a.localeCompare(b))) })]; } catch {}
+  }
+  // Only the game and profile matter; other launcher preferences change often.
+  if (["config.toml", "gui.json"].includes(path.basename(file).toLowerCase()) && kind(path.dirname(file)) === "wingvin") {
+    try { return [file, "wingvin-settings", JSON.stringify(wingvinSettings(path.dirname(file)))]; } catch {}
   }
   return americas.identityFileState(file);
 }

@@ -22,6 +22,8 @@ function text(file, limit = 512 * 1024) {
   return fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "");
 }
 function readSettings(file, extraKeys = []) {
+  // A launcher manifest declares paths, already resolved by its own reader.
+  if (path.basename(file).toLowerCase() === launcherInstallation.NAME) return {};
   const source = text(file, 1024 * 1024);
   if (!source && !regular(file)) return {};
   const result = Object.create(null);
@@ -210,7 +212,7 @@ function settingsCandidates(root, launchers, hints = []) {
   for (const relative of ["", "data", "user", "launcher"]) {
     const folder = path.join(root, relative);
     if (!directory(folder)) continue;
-    const names = fs.readdirSync(folder).filter((name) => /^(?:settings|launcher)\.(?:json|ini)$/i.test(name) || /\.ini$/i.test(name)).sort();
+    const names = fs.readdirSync(folder).filter((name) => /^(?:settings|launcher|launcher_settings)\.(?:json|ini)$/i.test(name) || /\.ini$/i.test(name)).sort();
     if (names.length > 128) throw new Error("PS4 Recomp settings directory exceeds its discovery limit");
     for (const name of names) {
       const file = path.join(folder, name);
@@ -360,7 +362,7 @@ function resolveLegacy(root, { identity, collection, hints = [], packageOwner })
     .some((relative) => regular(path.join(root, relative)));
   const nativeLayout = directory(path.join(root, "game", "prepared")) && directory(path.join(root, "game", "image"));
   const nativeCandidate = ["bin", "data", "logs"].some((name) => directory(path.join(root, name))) &&
-    ["launcher.ini", "launcher.json", "settings.json", "user/launcher.ini"].some((name) => {
+    ["launcher.ini", "launcher.json", "settings.json", "user/launcher.ini", "user/launcher_settings.json"].some((name) => {
       try { const candidate = gamePath(readSettings(path.join(root, name)), root); return candidate && !!identity(candidate).ps4_recomp_title_id; }
       catch { return false; }
     });
@@ -472,6 +474,9 @@ function resolveLegacy(root, { identity, collection, hints = [], packageOwner })
     allowRunnerGameDefault: new Set(launchers.flatMap((entry) => entry.source.match(/\bCUSA\d{5}\b/g) || [])).size <= 1 };
 }
 
+function usesDataFolder(context) {
+  return !!context.settingsFile && !!context.dataRoot && launcherInstallation.inside(context.dataRoot, context.settingsFile);
+}
 function resolve(root, options) {
   const contract = require("./recomp-source-contract").read(root, options);
   if (contract.owned && contract.platform !== "ps4recomp") return null;
@@ -479,8 +484,12 @@ function resolve(root, options) {
     throw new Error(contract.errors[0]?.error || "Declared PS4 source is pending configuration");
   }
   const legacy = options.launcherContext || contract.owned ? null : resolveLegacy(root, options);
-  if (legacy && (legacy.port !== "generic" || legacy.selectedGameRoot)) return legacy;
+  const settled = legacy && (legacy.port !== "generic" || legacy.selectedGameRoot);
+  // A native port started by a launcher moves its settings and saves to the
+  // launcher's data folder. Those then replace the ones beside the program.
+  if (settled && !(legacy.nativeConfigured && !legacy.hasRunner && !legacy.compiledLauncher)) return legacy;
   const declared = options.launcherContext ? { contexts: [options.launcherContext] } : launcherInstallation.read(root, options);
+  if (settled && !(declared.contexts.length === 1 && usesDataFolder(declared.contexts[0]))) return legacy;
   const choices = [];
   for (const context of declared.contexts) {
     if (context.platform && context.platform !== "ps4recomp") continue;
@@ -491,6 +500,7 @@ function resolve(root, options) {
     if (context.paths.data.length > 1 || context.paths.user.length > 1) throw new Error("Multiple declared PS4 data/user directories");
     choices.push({ context, gameRoot: originals[0] });
   }
+  if (settled && !choices.length) return legacy;
   if (!choices.length) {
     if (contract.owned) throw new Error("Declared port game identity is missing or not yet configured");
     return legacy;
@@ -501,10 +511,10 @@ function resolve(root, options) {
     if (selected.length === 1) choices.splice(0, choices.length, selected[0]);
     else return { port: "launcher-collection", contexts: choices.map(choice => choice.context) };
   }
-  const { context, gameRoot } = choices[0], dataRoot = context.paths.data[0] || root;
+  const { context, gameRoot } = choices[0], dataRoot = context.paths.data[0] || (usesDataFolder(context) ? context.dataRoot : root);
   const userRoot = context.paths.user[0] || path.join(dataRoot, "user");
   if (!launcherInstallation.allowed(userRoot, options)) return null;
-  if (legacy) return { ...legacy, selectedGameRoot: gameRoot,
+  if (legacy && !settled) return { ...legacy, selectedGameRoot: gameRoot,
     declaredDataRoot: legacy.declaredDataRoot || dataRoot, declaredUserRoot: legacy.declaredUserRoot || userRoot,
     settingsFiles: [...new Set([...(legacy.settingsFiles || []), ...context.files])] };
   return { port: "generic", launcher: "", env: "", script: "", hasRunner: false,

@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
+    <WindowsSdkPackageVersion>10.0.28000.87</WindowsSdkPackageVersion>
+    <RootNamespace>AchievementsDashboard</RootNamespace>
+    <AssemblyName>AchievementsDashboard</AssemblyName>
+    <Platforms>x64</Platforms>
+    <Platform>x64</Platform>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <DisableTransitiveFrameworkReferenceDownloads>true</DisableTransitiveFrameworkReferenceDownloads>
+    <UseUwp>true</UseUwp>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <DisableRuntimeMarshalling>true</DisableRuntimeMarshalling>
+    <GameBarSdkVersion>7.3.2607010</GameBarSdkVersion>
+    <WindowsContractsVersion>10.0.28000.3231</WindowsContractsVersion>
+    <CsWinRTIncludes>Microsoft.Gaming.XboxGameBar</CsWinRTIncludes>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Windows.CsWinRT" Version="2.3.1" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.Gaming.XboxGameBar" Version="$(GameBarSdkVersion)" ExcludeAssets="all" GeneratePathProperty="true" />
+    <!-- Only its metadata is used, so the Windows SDK does not have to be installed. -->
+    <PackageDownload Include="Microsoft.Windows.SDK.Contracts" Version="[$(WindowsContractsVersion)]" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <CsWinRTWindowsMetadata>$([MSBuild]::EnsureTrailingSlash($(NuGetPackageRoot)))microsoft.windows.sdk.contracts\$(WindowsContractsVersion)\ref\netstandard2.0</CsWinRTWindowsMetadata>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Dashboard.xaml.xml" LogicalName="Dashboard.xaml.xml" />
+    <CsWinRTInputs Include="$(PkgMicrosoft_Gaming_XboxGameBar)\lib\uap10.0\Microsoft.Gaming.XboxGameBar.winmd" />
+    <!-- The output folder is a complete package layout: Windows can register it as it is. -->
+    <None Include="AppxManifest.xml;Assets\**;GameBar\**" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(PkgMicrosoft_Gaming_XboxGameBar)\lib\uap10.0\*.winmd;$(PkgMicrosoft_Gaming_XboxGameBar)\private\*.winmd;$(PkgMicrosoft_Gaming_XboxGameBar)\runtimes\win10-x64\native\*"
+          CopyToOutputDirectory="PreserveNewest" Link="%(Filename)%(Extension)" Visible="false" />
+  </ItemGroup>
+</Project>

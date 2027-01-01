@@ -9,6 +9,7 @@ const { readJsonWithBackupSync, writeJsonAtomicSync } = require("./atomic-json-s
 const { sanitizeConfigName } = require("./config-name");
 const { schemaHasNativePlatinum } = require("./platinum-summary");
 const trophies = require("./ps4-recomp-trophies");
+const launcherInstallation = require("./recomp-launcher-installation");
 const installations = require("./ps4-recomp-installation");
 const progressSources = require("./ps4-recomp-progress");
 const collections = require("./ps4-recomp-collections");
@@ -18,6 +19,7 @@ const evac = require("./ps4-recomp-evac");
 const evacProgress = require("./ps4-recomp-evac-progress");
 const evacContract = require("./evac-installation");
 const lantern = require("./ps4-recomp-lantern");
+const rehooked = require("./ps4-recomp-rehooked");
 const { samePath, inside } = require("./pc-ports");
 const { getProcessExecutableNames } = require("./process-name-utils");
 const runtimeListeners = new Set();
@@ -46,6 +48,7 @@ function scriptPathDefault(script, key, bases) {
 }
 function environment(port, root, cfg = settings(port)) {
   if (port.port === "lantern") return port.lanternEnvironment;
+  if (port.dedicatedEnvironment) return port.dedicatedEnvironment;
   const env = { ...process.env, ...port.runtimeOverrides };
   const extra = {};
   for (const match of String(cfg.extra_env || "").matchAll(/(?:^|\s)([A-Za-z_][\w]*)=(?:"([^"]*)"|'([^']*)'|([^\s]+))/g)) {
@@ -115,12 +118,13 @@ function installation(root, options = {}) {
   const collection = evac.installation(root, options);
   if (collection) return collection;
   if (lantern.isPackage(root)) return lantern.resolve(root, { ...options, identity: gameIdentity });
+  if (rehooked.isPackage(root)) return rehooked.resolve(root, { ...options, identity: gameIdentity });
   return installations.resolve(root, { ...options, identity: gameIdentity, hints: options.configs || [], packageOwner: options.packageOwner });
 }
 async function prepareInstallation(root, options = {}) {
   if (options.isBlocked?.(root)) return;
   if (evac.installation(root, options)) return;
-  if (lantern.isPackage(root)) return;
+  if (lantern.isPackage(root) || rehooked.isPackage(root)) return;
   if (!compiledLaunchers.candidates(root).length) return;
   // The established source/collection readers do not need archive analysis.
   if (installations.launcherSources(root).length || installations.runners(root).some(entry => collections.identify(entry.source))) return;
@@ -149,6 +153,14 @@ function discoveryRootForFile(file, options = {}) {
       if (!installation(owner) && installation(parent)) return parent;
     } catch {} // Settings being rewritten remain associated with their owner.
     return owner;
+  }
+  // Choosing the game in a port's launcher writes the settings file that its
+  // manifest declares, beside the program or in the launcher's data folder.
+  if (/\.(?:json|ini|toml)$/i.test(name)) for (const owner of [parent, path.dirname(parent)]) {
+    if (options.watchRoot && !inside(options.watchRoot, owner)) continue;
+    try {
+      if (launcherInstallation.declaresSettings(owner, file) && installation(owner)) return owner;
+    } catch {} // Another platform's port, or settings still being written.
   }
   if (/\.(?:json|ini)$/i.test(name)) {
     const owners = [parent, ...(["data", "user", "launcher"].includes(directory) ? [path.dirname(parent)] : [])];
@@ -259,7 +271,7 @@ function detectGames(root, options = {}) {
   if (gameRoot && options.isBlocked?.(gameRoot)) return [];
   const identity = gameIdentity(gameRoot), set = gameRoot ? trophies.nativeSet(gameRoot, root) : null;
   // A native NP identity alone cannot prove which CUSA export belongs to it.
-  const exported = port.port === "lantern" || set && !identity.ps4_recomp_title_id ? null :
+  const exported = ["lantern", "rehooked"].includes(port.port) || set && !identity.ps4_recomp_title_id ? null :
     exportedTrophySource(resolved.userRoot, identity.ps4_recomp_title_id, options.isBlocked);
   const tsv = exported && trophies.tsvMetadata(exported.metadataFile);
   if (!gameRoot && !tsv) return [];
@@ -356,7 +368,7 @@ function reuseGameIdentity(game, configs) {
 function progressConfig(game, previous = {}) {
   return { ps4_recomp_port: game.port, ps4_recomp_install_root: game.installRoot,
     ...(game.sourceProgress || previous.recomp_source_progress ? { recomp_source_progress: game.sourceProgress || null } : {}),
-    ...(game.port === "lantern" ? { ps4_recomp_runtime_executable: game.runtimeExecutable } : {}),
+    ...(["lantern", "rehooked"].includes(game.port) ? { ps4_recomp_runtime_executable: game.runtimeExecutable } : {}),
     ...(game.port === "evac" ? { ps4_recomp_evac_game_id: game.evacId, ps4_recomp_evac_profile: game.evacProfile,
       ps4_recomp_evac_profiles: game.evacProfiles, ps4_recomp_trophy_set: game.trophySet,
       ps4_recomp_evac_definition_hash: game.evacDefinitionHash || previous.ps4_recomp_evac_definition_hash || "" } : {}),
@@ -369,7 +381,7 @@ function progressConfig(game, previous = {}) {
     ...(game.compiledLauncher || previous.ps4_recomp_compiled_launcher ? { ps4_recomp_compiled_launcher: game.compiledLauncher } : {}),
     ps4_recomp_progress_format: game.progressFormat || "logs", ps4_recomp_title_id: game.ps4_recomp_title_id,
     ps4_recomp_npcommid: game.npcommid || previous.ps4_recomp_npcommid || "",
-    ps4_recomp_user_id: game.port === "lantern" ? "" : game.userId || previous.ps4_recomp_user_id || "" };
+    ps4_recomp_user_id: ["lantern", "rehooked"].includes(game.port) ? "" : game.userId || previous.ps4_recomp_user_id || "" };
 }
 function sameProgressConfig(config, game) {
   const expected = progressConfig(game, config);
@@ -481,11 +493,11 @@ async function generateConfig(game, configsDir, options = {}) {
     executable: previous.executable || (!previousEntry || game.port !== "generic" || game.sourceDeclared || game.runtimeFromLauncher ? (game.executable ? path.join(game.installRoot, game.executable) : "") : ""),
     arguments: launchArguments(previous.arguments ?? game.defaultArguments ?? (game.hasRunner === false ? "" : undefined), game.port),
     process_name: updateProcessName ? game.processName : previousEntry && game.port === "generic" ? previous.process_name || "" : previous.process_name && previous.process_name !== "bb-probe.exe" ? previous.process_name :
-      game.processName || previous.process_name || "", language: previous.language || "english" };
+      game.processName || previous.process_name || "", ...(previous.language ? { language: previous.language } : {}) };
   if (declaredRuntime) delete config.ps4_recomp_runtime_executables;
   delete config.ps4_recomp_cache_root;
   if (game.port === "evac") evac.applyLaunch(config, previous, game);
-  else if (!previousEntry && !game.recompLauncher && game.port !== "lantern") await require("./game-executable-finder").autoFindExecutable(config);
+  else if (!previousEntry && !game.recompLauncher && !["lantern", "rehooked"].includes(game.port)) await require("./game-executable-finder").autoFindExecutable(config);
   options.onProgress?.({ phase: "finalizingConfig", percent: 90, appid: game.appid, itemName: game.title });
   const configUpdated = changedWrite(path.join(configsDir, `${finalName}.json`), config);
   require("./achievement-groups").notifyGenerated(path.join(configsDir, `${finalName}.json`), { created: !previousEntry, regenerated: schemaUpdated, bootMode: options.bootMode });
@@ -496,6 +508,7 @@ function matchesProcess(config, entry) {
   if (!config.ps4_recomp_install_root) return false;
   if (config.ps4_recomp_port === "evac") return evac.matchesProcess(config, entry);
   if (config.ps4_recomp_port === "lantern") return lantern.matchesProcess(config, entry);
+  if (config.ps4_recomp_port === "rehooked") return rehooked.matchesProcess(config, entry);
   const root = path.resolve(config.ps4_recomp_install_root).toLowerCase();
   const cmd = String(entry.cmd || entry.command || "").toLowerCase();
   const user = /(?:^|\s)--user\s+(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(cmd);
@@ -790,6 +803,7 @@ function logCollector(name, config) {
   let headLength = 0, pending = "", context = "", hasMarkers = false, lineNumber = 0;
   const snapshot = progressSources.snapshotSource(name);
   const lanternLog = config.ps4_recomp_port === "lantern" && path.basename(name) === "trophies.log";
+  const idOnly = rehooked.progressSource(config, name); // One earned ID per line, without a time.
   let lastLanternRecord;
   const line = (text) => {
     text = text.replace(/\r$/, "");
@@ -806,7 +820,7 @@ function logCollector(name, config) {
       const next = gameFromText(text, config.ps4_recomp_port);
       if (next) { context = next; hasMarkers = true; }
     }
-    const match = snapshot ? /^unlocked (\d{1,4}) (\d+)$/.exec(text) : timestampSource(name) ?
+    const match = idOnly ? /^\s*(\d{1,4})\s*$/.exec(text) : snapshot ? /^unlocked (\d{1,4}) (\d+)$/.exec(text) : timestampSource(name) ?
       (lanternLog ? /^(\d{1,4})\s+(\d+)(?:\s+(unlocked|own-save)(?:\s+\S+)?)?\s*$/ : /^(\d{1,4})\s+(\d+)\s*$/).exec(text) : /(?:Runtime|Trophies): trophy (\d{1,4})(?: \(platinum\))? unlocked\b/.exec(text);
     if (!match) return;
     const id = String(Number(match[1])), count = (counts.get(id) || 0) + 1;

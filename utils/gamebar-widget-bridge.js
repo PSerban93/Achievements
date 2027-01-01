@@ -48,6 +48,11 @@ function normalizeCapabilities(value) {
   return capabilities.slice(0, 16);
 }
 
+function normalizeConfigName(value) {
+  const name = typeof value === "string" ? value : "";
+  return name.length <= 256 && !/[\\/\0]/.test(name) ? name : "";
+}
+
 function normalizeRequest(raw) {
   const request = raw && typeof raw === "object" ? raw : {};
   return {
@@ -58,11 +63,15 @@ function normalizeRequest(raw) {
       request.imageCacheDirectory,
     ),
     capabilities: normalizeCapabilities(request.capabilities),
+    configName: normalizeConfigName(request.configName),
+    achievementId: typeof request.achievementId === "string" ? request.achievementId.slice(0, 256) : "",
   };
 }
 
 function createGameBarWidgetBridge({
   getSnapshot,
+  // Optional one-shot requests: { "request-type": handler(normalizedRequest) }.
+  requestHandlers = null,
   prepareNotification = null,
   logger = null,
   pipeName = DEFAULT_PIPE_NAME,
@@ -141,6 +150,20 @@ function createGameBarWidgetBridge({
 
   async function buildResponse(request) {
     const normalized = normalizeRequest(request);
+    if (requestHandlers && Object.hasOwn(requestHandlers, normalized.type)) {
+      if (normalized.protocolVersion !== 1) {
+        return { protocolVersion: 1, status: "error", error: "unsupported-protocol-version" };
+      }
+      try {
+        return { ...(await requestHandlers[normalized.type](normalized)), protocolVersion: 1 };
+      } catch (error) {
+        log("warn", "gamebar-widget:request-failed", {
+          type: normalized.type,
+          error: error?.message || String(error),
+        });
+        return { protocolVersion: 1, status: "error", error: "request-failed" };
+      }
+    }
     const isLegacySnapshotRequest = normalized.type === "get-snapshot";
     const isSubscriptionRequest = normalized.type === "subscribe";
     if (!isLegacySnapshotRequest && !isSubscriptionRequest) {
