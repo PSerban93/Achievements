@@ -86,8 +86,14 @@ function discover(root, port, { titleId = "", legacyProcessName = "", declaredRu
     processName: path.basename(port.dedicatedRuntime), runtimeExecutable: port.dedicatedRuntime };
   if (port.recompLauncherExecutable || port.recompSourceRuntime || port.sourceContractContext) {
     const launcher = require("./recomp-launcher-installation");
+    // The declared program can be a launcher with the game's own executable in
+    // bin/ or out/. Follow that one when it is the only candidate there.
+    const selector = port.recompLauncherSelector;
+    const native = port.recompSourceRuntime || port.sourceContractContext || selector?.shared || Object.keys(selector?.paths || {}).length ? "" :
+      unique(["bin", "out"].flatMap((folder) => candidates(root, folder)).filter((file) => !samePath(file, port.recompLauncherExecutable)));
+    const runtime = port.recompSourceRuntime || native || port.recompLauncherExecutable;
     return { executable: port.recompLauncherCanLaunch ? path.relative(root, port.recompLauncherExecutable) : "",
-      runtimeExecutable: port.recompSourceRuntime || port.recompLauncherExecutable, processName: path.basename(port.recompSourceRuntime || port.recompLauncherExecutable),
+      runtimeExecutable: runtime, processName: path.basename(runtime),
       defaultArguments: port.recompLauncherCanLaunch ? launcher.quoteArguments(port.recompLauncherArgs) : "", recompLauncher: true,
       recompLauncherSelector: port.recompLauncherSelector };
   }

@@ -9,6 +9,7 @@ const { readJsonWithBackupSync, writeJsonAtomicSync } = require("./atomic-json-s
 const { sanitizeConfigName } = require("./config-name");
 const { schemaHasNativePlatinum } = require("./platinum-summary");
 const trophies = require("./ps4-recomp-trophies");
+const launcherInstallation = require("./recomp-launcher-installation");
 const installations = require("./ps4-recomp-installation");
 const progressSources = require("./ps4-recomp-progress");
 const collections = require("./ps4-recomp-collections");
@@ -152,6 +153,14 @@ function discoveryRootForFile(file, options = {}) {
       if (!installation(owner) && installation(parent)) return parent;
     } catch {} // Settings being rewritten remain associated with their owner.
     return owner;
+  }
+  // Choosing the game in a port's launcher writes the settings file that its
+  // manifest declares, beside the program or in the launcher's data folder.
+  if (/\.(?:json|ini|toml)$/i.test(name)) for (const owner of [parent, path.dirname(parent)]) {
+    if (options.watchRoot && !inside(options.watchRoot, owner)) continue;
+    try {
+      if (launcherInstallation.declaresSettings(owner, file) && installation(owner)) return owner;
+    } catch {} // Another platform's port, or settings still being written.
   }
   if (/\.(?:json|ini)$/i.test(name)) {
     const owners = [parent, ...(["data", "user", "launcher"].includes(directory) ? [path.dirname(parent)] : [])];

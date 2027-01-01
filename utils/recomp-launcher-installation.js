@@ -313,12 +313,23 @@ function read(root, options = {}) {
         result.contexts.push({ root, gameKey: game?.id || "", executable: program, cwd: root, args, env, paths, saves, configs,
           titleId: typeof declaredId === "string" ? declaredId.toUpperCase().replace(/^0X/, "") : "",
           expectedIds: list(mainInput?.check?.ids).filter(id => typeof id === "string").map(id => id.toUpperCase().replace(/^0X/, "")),
+          // The port's own settings; manifests only declare where they are.
+          settingsFile: configFiles[0] || "",
           files: [...result.files, ...configFiles], dataRoot: vars.data, launchComplete });
       } catch (error) { result.errors.push({ root, game: game?.id, error: error.message }); }
     }
   } catch (error) { result.errors.push({ root, error: error.message }); }
   for (const context of result.contexts) context.sharedProgram = result.contexts.some(other => other !== context && same(other.executable, context.executable));
   return result;
+}
+// Whether this is a settings file the installation's own manifest names. The
+// data folder is the program's own unless a launcher supplies another one.
+function declaresSettings(root, file) {
+  const manifest = path.join(root, NAME);
+  if (!regular(manifest) || same(manifest, file)) return false;
+  return list(json(manifest).config).filter(cfg => object(cfg) && cfg.game_path).flatMap(cfg => list(cfg.file))
+    .map(item => typeof item === "string" ? item : object(item) ? item.path : "").filter(item => typeof item === "string")
+    .some(item => ["", "recompdata"].some(data => same(path.join(root, item.replace(/^\{install\}/, "").replace(/^\{data\}/, data)), file)));
 }
 function gameDirectories(context, options = {}) {
   const roots = [];
@@ -364,5 +375,5 @@ function matchesSelector(command, selector) {
       paths.every(file => actual[kind].some(found => same(file, found))));
   } catch { return false; }
 }
-module.exports = { configValue, NAME, read, gameDirectories, allowed, executable, regular, same, inside, quoteArguments, processSelector, matchesSelector,
+module.exports = { configValue, declaresSettings, NAME, read, gameDirectories, allowed, executable, regular, same, inside, quoteArguments, processSelector, matchesSelector,
   saveSource, sourceMatches, progressSources, acceptsIdentity };
