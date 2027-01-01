@@ -21,15 +21,25 @@ menu and choose **Achievements Dashboard**. Achievements must be running.
 
 To remove it: `Get-AppxPackage Achievements.GameBarDashboard | Remove-AppxPackage`, then delete the folder.
 
+**Full screen:** press **R3** in the widget. Game Bar keeps every widget smaller than the screen, so this opens the same
+dashboard as a separate page, also available in the Start menu. **B** on its first page closes it and returns to the game.
+
 ## Controls
 
 | Page | Controller | Keyboard |
 | --- | --- | --- |
 | Everywhere | D-pad / left stick, **A** open, **B** back | Arrows, Enter, Esc |
+| First page | **Y** sounds on or off, **R3** full screen | M, F11 |
 | Trophies | **X** or triggers filter, **Y** sort | F, O |
 | Details | Left / right previous and next, **A** reveals a hidden trophy | Arrows, Enter |
 
 The bumpers are not used because Game Bar switches widgets with them.
+
+## Look and sound
+
+Many games ship the same image for locked and earned trophies, so the dashboard draws the state itself: earned ones are in
+colour with a tick, locked ones are grey with a padlock. Animations follow the Windows setting. The sounds in
+`Assets/Sounds` are original, made for this project, and play only while the dashboard is visible.
 
 ## Protocol
 

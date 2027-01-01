@@ -64,18 +64,25 @@
       </Grid>
     </DataTemplate>
     <DataTemplate x:Key="TrophyRow">
-      <Border x:Name="Row" Background="#66141B33" BorderBrush="Transparent" BorderThickness="2" CornerRadius="14" Padding="12,10" Margin="0,3">
-        <Grid ColumnSpacing="14">
-          <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-          <Border Width="56" Height="56" CornerRadius="10" Background="#33FFFFFF">
-            <Grid>
-              <FontIcon x:Name="Lock" Glyph="&#xE72E;" FontSize="20" Foreground="#99FFFFFF" />
-              <Border CornerRadius="10"><Border.Background><ImageBrush x:Name="Icon" Stretch="UniformToFill" /></Border.Background></Border>
-            </Grid>
-          </Border>
-          <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-            <TextBlock x:Name="Title" FontSize="16" FontWeight="SemiBold" Foreground="White" TextTrimming="CharacterEllipsis" />
-            <TextBlock x:Name="Text" FontSize="13" Foreground="#FFB4BDD6" TextTrimming="CharacterEllipsis" />
+      <Border x:Name="Row" BorderBrush="Transparent" BorderThickness="2" CornerRadius="14" Margin="0,3">
+        <Grid ColumnSpacing="14" Padding="0,10,14,10">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="4" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+          <Border x:Name="Edge" CornerRadius="2" Margin="0,2" />
+          <Grid Grid.Column="1" Width="60" Height="60">
+            <Border x:Name="IconFrame" CornerRadius="12" BorderThickness="2" Background="#1FFFFFFF">
+              <Grid>
+                <FontIcon x:Name="Unknown" Glyph="&#xE897;" FontSize="20" Foreground="#80FFFFFF" />
+                <Border x:Name="IconHost" CornerRadius="10"><Border.Background><ImageBrush x:Name="Icon" Stretch="UniformToFill" /></Border.Background></Border>
+              </Grid>
+            </Border>
+            <Border x:Name="Mark" Width="22" Height="22" CornerRadius="11" BorderBrush="#FF0A0F22" BorderThickness="2"
+                    HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,-6,-5">
+              <FontIcon x:Name="MarkIcon" FontSize="10" FontWeight="Bold" />
+            </Border>
+          </Grid>
+          <StackPanel Grid.Column="2" VerticalAlignment="Center" Spacing="2" Margin="4,0,0,0">
+            <TextBlock x:Name="Title" FontSize="16" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+            <TextBlock x:Name="Text" FontSize="13" TextTrimming="CharacterEllipsis" />
             <Grid x:Name="Progress" ColumnSpacing="10" Margin="0,3,0,0">
               <Grid.ColumnDefinitions><ColumnDefinition Width="180" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
               <Grid Height="4" VerticalAlignment="Center">
@@ -85,9 +92,10 @@
               <TextBlock x:Name="ProgressText" Grid.Column="1" FontSize="12" Foreground="#FFB4BDD6" />
             </Grid>
           </StackPanel>
-          <StackPanel Grid.Column="2" VerticalAlignment="Center" HorizontalAlignment="Right" Spacing="5" MinWidth="92">
+          <StackPanel Grid.Column="3" VerticalAlignment="Center" HorizontalAlignment="Right" Spacing="4" MinWidth="96">
             <Path x:Name="Cup" Width="22" Height="22" Stretch="Uniform" HorizontalAlignment="Right" Data="M6,3 H18 V5 H21 V8 A4,4 0 0 1 17,12 A5,5 0 0 1 13,15 V18 H16 V21 H8 V18 H11 V15 A5,5 0 0 1 7,12 A4,4 0 0 1 3,8 V5 H6 Z" />
-            <TextBlock x:Name="Side" FontSize="12" Foreground="#FFB4BDD6" HorizontalAlignment="Right" />
+            <TextBlock x:Name="Side" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Right" />
+            <TextBlock x:Name="Rarity" FontSize="11" Foreground="#FF93A0C2" HorizontalAlignment="Right" />
           </StackPanel>
         </Grid>
       </Border>
@@ -100,9 +108,11 @@
         <GradientStop Color="#FF14214A" Offset="0" /><GradientStop Color="#FF0A0F22" Offset="0.55" /><GradientStop Color="#FF070A16" Offset="1" />
       </LinearGradientBrush>
     </Grid.Background>
-    <Image x:Name="Hero" Stretch="UniformToFill" HorizontalAlignment="Center" VerticalAlignment="Top" Opacity="0">
-      <Image.OpacityTransition><ScalarTransition Duration="0:0:0.45" /></Image.OpacityTransition>
-    </Image>
+    <Grid x:Name="HeroHost">
+      <Image x:Name="Hero" Stretch="UniformToFill" HorizontalAlignment="Center" VerticalAlignment="Top" Opacity="0">
+        <Image.OpacityTransition><ScalarTransition Duration="0:0:0.45" /></Image.OpacityTransition>
+      </Image>
+    </Grid>
     <Border>
       <Border.Background>
         <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
@@ -121,14 +131,14 @@
         <TextBlock x:Name="HomeTitle" FontSize="26" FontWeight="SemiBold" Foreground="White" />
         <TextBlock x:Name="HomeTotals" FontSize="14" Foreground="#FFC6CEE4" HorizontalAlignment="Right" VerticalAlignment="Center" />
       </Grid>
-      <ListView x:Name="Games" Grid.Row="1" Height="236" Margin="-12,12,-28,0" Padding="6,8,28,8" SelectionMode="None" IsItemClickEnabled="True"
+      <ListView x:Name="Games" Grid.Row="1" Height="244" Margin="-16,10,-28,0" Padding="18,14,28,14" SelectionMode="None" IsItemClickEnabled="True"
                 ItemTemplate="{StaticResource GameTile}" ItemContainerStyle="{StaticResource Cell}"
                 ScrollViewer.HorizontalScrollMode="Enabled" ScrollViewer.HorizontalScrollBarVisibility="Hidden"
                 ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled">
         <ListView.ItemsPanel><ItemsPanelTemplate><ItemsStackPanel Orientation="Horizontal" /></ItemsPanelTemplate></ListView.ItemsPanel>
       </ListView>
       <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Hidden" IsTabStop="False" Margin="0,10,0,0">
-        <StackPanel Spacing="10" MaxWidth="760" HorizontalAlignment="Left">
+        <StackPanel x:Name="FocusPanel" Spacing="10" MaxWidth="760" HorizontalAlignment="Left">
           <TextBlock x:Name="FocusName" FontSize="32" FontWeight="Bold" Foreground="White" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" />
           <TextBlock x:Name="FocusInfo" FontSize="14" Foreground="#FFC6CEE4" TextWrapping="Wrap" />
           <Grid ColumnSpacing="16" Margin="0,4,0,0">
@@ -156,14 +166,14 @@
           <StackPanel x:Name="GameGrades" Orientation="Horizontal" Spacing="13" />
         </StackPanel>
       </ScrollViewer>
-      <Grid Grid.Column="1">
+      <Grid x:Name="ListPanel" Grid.Column="1">
         <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
         <TextBlock x:Name="NarrowTitle" FontSize="20" FontWeight="Bold" Foreground="White" TextTrimming="CharacterEllipsis" Margin="0,0,0,10" Visibility="Collapsed" />
         <Grid Grid.Row="1" Margin="0,0,0,8">
           <StackPanel x:Name="Filters" Orientation="Horizontal" Spacing="6" />
           <TextBlock x:Name="SortText" FontSize="13" Foreground="#FFB4BDD6" HorizontalAlignment="Right" VerticalAlignment="Center" />
         </Grid>
-        <ListView x:Name="Trophies" Grid.Row="2" SelectionMode="None" IsItemClickEnabled="True" Padding="0,0,0,12"
+        <ListView x:Name="Trophies" Grid.Row="2" SelectionMode="None" IsItemClickEnabled="True" Margin="-14,0" Padding="14,4,14,16"
                   ItemTemplate="{StaticResource TrophyRow}" ItemContainerStyle="{StaticResource Cell}" />
         <TextBlock x:Name="EmptyFilter" Grid.Row="2" FontSize="16" Foreground="#FFB4BDD6" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" />
       </Grid>
@@ -180,11 +190,17 @@
       <Border x:Name="DetailCard" CornerRadius="24" Background="#F2131A33" BorderBrush="#33FFFFFF" BorderThickness="1" Padding="34,30">
         <StackPanel Spacing="16" MinWidth="380">
           <TextBlock x:Name="DetailPosition" FontSize="13" Foreground="#FF93A0C2" HorizontalAlignment="Center" />
-          <Border Width="152" Height="152" CornerRadius="24" Background="#26FFFFFF" HorizontalAlignment="Center">
+          <Border x:Name="DetailFrame" Width="160" Height="160" CornerRadius="26" BorderThickness="4" Background="#26FFFFFF" HorizontalAlignment="Center">
             <Grid>
-              <FontIcon x:Name="DetailLock" Glyph="&#xE72E;" FontSize="46" Foreground="#99FFFFFF" />
-              <Border CornerRadius="24"><Border.Background><ImageBrush x:Name="DetailIcon" Stretch="UniformToFill" /></Border.Background></Border>
+              <FontIcon x:Name="DetailUnknown" Glyph="&#xE897;" FontSize="46" Foreground="#99FFFFFF" />
+              <Border x:Name="DetailIconHost" CornerRadius="22"><Border.Background><ImageBrush x:Name="DetailIcon" Stretch="UniformToFill" /></Border.Background></Border>
             </Grid>
+          </Border>
+          <Border x:Name="DetailState" CornerRadius="15" Padding="14,6" HorizontalAlignment="Center" Margin="0,-4,0,0">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <FontIcon x:Name="DetailStateIcon" FontSize="13" FontWeight="Bold" />
+              <TextBlock x:Name="DetailStateText" FontSize="14" FontWeight="SemiBold" />
+            </StackPanel>
           </Border>
           <TextBlock x:Name="DetailTitle" FontSize="27" FontWeight="Bold" Foreground="White" TextAlignment="Center" TextWrapping="Wrap" />
           <TextBlock x:Name="DetailText" FontSize="16" Foreground="#FFD5DCF0" TextAlignment="Center" TextWrapping="Wrap" />

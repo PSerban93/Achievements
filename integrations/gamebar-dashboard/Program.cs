@@ -1,6 +1,7 @@
 using Microsoft.Gaming.XboxGameBar;
 using Windows.ApplicationModel.Activation;
 using Windows.Storage;
+using Windows.UI.ViewManagement;
 using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
 
@@ -39,15 +40,26 @@ public sealed partial class App : Application
         UnhandledException += (_, e) => Program.Log("Unhandled: " + e.Exception);
     }
 
-    // Launched outside Game Bar: useful to preview the dashboard while developing.
-    protected override void OnLaunched(LaunchActivatedEventArgs e)
+    // The full-screen page is a second app in the same package: Game Bar keeps every widget
+    // smaller than the screen. It opens from the widget or from the Start menu.
+    protected override void OnLaunched(LaunchActivatedEventArgs e) => ShowFullScreen();
+
+    private void ShowFullScreen()
     {
+        if (_view is not null) { Window.Current.Activate(); return; }
+        ApplicationView.PreferredLaunchWindowingMode = ApplicationViewWindowingMode.FullScreen;
         Show(new Frame());
-        _view!.SetActive(true);
+        var window = ApplicationView.GetForCurrentView();
+        window.TryEnterFullScreenMode();
+        _view!.SetFullScreen(true);
+        _view.FullScreenRequested += Exit;
+        Window.Current.VisibilityChanged += (_, e) => _view?.SetActive(e.Visible);
+        _view.SetActive(true);
     }
 
     protected override void OnActivated(IActivatedEventArgs args)
     {
+        if (args.Kind == ActivationKind.Protocol && args is not XboxGameBarWidgetActivatedEventArgs) { ShowFullScreen(); return; }
         if (args is not XboxGameBarWidgetActivatedEventArgs { IsLaunchActivation: true } activation) return;
 
         var frame = new Frame();
@@ -62,7 +74,18 @@ public sealed partial class App : Application
         _widget.RequestedOpacityChanged += (_, _) => Run(() => _view?.SetBackdropOpacity(_widget?.RequestedOpacity ?? 1));
         _view!.SetBackdropOpacity(_widget.RequestedOpacity);
         _view.SetActive(true);
+        _view.FullScreenRequested += OpenFullScreen;
         Window.Current.Closed += (_, _) => { _view?.SetActive(false); _view = null; _widget = null; };
+    }
+
+    private async void OpenFullScreen()
+    {
+        if (_widget is not { } widget) return;
+        try
+        {
+            if (!await widget.LaunchUriAsync(new Uri("achievements-dashboard:"))) Program.Log("Full screen: not opened");
+        }
+        catch (Exception error) { Program.Log("Full screen: " + error.Message); }
     }
 
     private void Show(Frame frame)

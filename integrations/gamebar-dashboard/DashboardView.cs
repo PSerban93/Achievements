@@ -16,6 +16,8 @@ namespace AchievementsDashboard;
 public sealed partial class DashboardView : UserControl
 {
     private const string CupPath = "M6,3 H18 V5 H21 V8 A4,4 0 0 1 17,12 A5,5 0 0 1 13,15 V18 H16 V21 H8 V18 H11 V15 A5,5 0 0 1 7,12 A4,4 0 0 1 3,8 V5 H6 Z";
+    private const string TickGlyph = "\uE73E", LockGlyph = "\uE72E";
+    private const uint EarnedColor = 0xFF4ADE9B;
     private static readonly string[] Grades = ["platinum", "gold", "silver", "bronze"];
     private static readonly string[] FilterKeys = ["all", "earned", "locked"];
     private static readonly string[] SortKeys = ["sort-default", "sort-recent", "sort-rarity", "sort-grade", "sort-progress"];
@@ -44,12 +46,22 @@ public sealed partial class DashboardView : UserControl
     private int _filter, _sort, _detail = -1;
     private string? _heroUri;
 
+    private readonly Sounds _sounds = new();
+    private readonly DispatcherTimer _rescale = new() { Interval = TimeSpan.FromMilliseconds(250) };
+    private double _scale = 1;
+    private bool _moved, _entering, _fullScreen;
+    private DateTime _enterUntil;
+
+    /// <summary>Raised to open the full-screen page from the widget, and to close it.</summary>
+    public event Action? FullScreenRequested;
+
     public DashboardView()
     {
         using var stream = typeof(DashboardView).Assembly.GetManifestResourceStream("Dashboard.xaml.xml")!;
         using var reader = new StreamReader(stream);
         _root = (Grid)XamlReader.Load(reader.ReadToEnd());
-        Content = _root;
+        // Like on a television, a bigger window shows the same page larger instead of more small rows.
+        Content = new Viewbox { Child = _root };
 
         var games = Find<ListView>("Games");
         games.ContainerContentChanging += OnGameTile;
@@ -66,7 +78,8 @@ public sealed partial class DashboardView : UserControl
         Find<Grid>("Detail").Tapped += (_, e) => { if (e.OriginalSource is Grid) CloseDetail(); };
         Find<Border>("DetailCard").Tapped += (_, _) => Reveal();
         PreviewKeyDown += (_, e) => e.Handled = HandleKey(e.OriginalKey);
-        SizeChanged += (_, e) => Arrange(e.NewSize.Width);
+        SizeChanged += (_, e) => Arrange(e.NewSize);
+        _rescale.Tick += (_, _) => { _rescale.Stop(); if (_library is not null) { ShowLibrary(); ShowGame(); } };
         _poll.Tick += async (_, _) => await RefreshAsync();
         _preview.Tick += async (_, _) => { _preview.Stop(); await PreviewAsync(); };
         Localize();
@@ -83,13 +96,22 @@ public sealed partial class DashboardView : UserControl
         {
             _poll.Stop();
             _preview.Stop();
+            _sounds.SetActive(false);
             _session!.Cancel();
             _session = null;
             return;
         }
         _session = new CancellationTokenSource();
         _poll.Start();
+        _sounds.SetActive(true);
         await RefreshAsync();
+    }
+
+    public void SetFullScreen(bool value)
+    {
+        if (value == _fullScreen) return;
+        _fullScreen = value;
+        ShowHints();
     }
 
     public void SetBackdropOpacity(double opacity) => Find<Grid>("Backdrop").Opacity = opacity;
@@ -159,6 +181,7 @@ public sealed partial class DashboardView : UserControl
 
         var index = Math.Max(0, _tiles.FindIndex(game => game.ConfigName == _focusedGame?.ConfigName));
         _focusedGame = _tiles.ElementAtOrDefault(index);
+        _entering |= !Find<ListView>("Games").Items.Any();
         Fill(Find<ListView>("Games"), _tiles.Count, index, _openGame is null);
         ShowFocusedGame();
         _preview.Start();
@@ -177,15 +200,18 @@ public sealed partial class DashboardView : UserControl
         Get<Border>(tile, "Badge").Visibility = game.ConfigName == _library?.ActiveConfigName ? Visibility.Visible : Visibility.Collapsed;
         Windows.UI.Xaml.Automation.AutomationProperties.SetName(args.ItemContainer, $"{game.Name}, {game.Percent}%");
         StyleTile(tile, false);
+        // The focused game slides to the start of the strip.
+        Prepare(args.ItemContainer, new BringIntoViewOptions { HorizontalAlignmentRatio = 0, HorizontalOffset = 18 });
+        EnterItem(args.ItemContainer, args.ItemIndex, 60, 0);
         args.Handled = true;
     }
 
     private static void StyleTile(FrameworkElement tile, bool focused)
     {
         Get<Border>(tile, "Ring").Opacity = focused ? 1 : 0;
-        tile.ScaleTransition ??= new Vector3Transition { Duration = TimeSpan.FromMilliseconds(160) };
+        if (Motion.Enabled) tile.ScaleTransition ??= new Vector3Transition { Duration = TimeSpan.FromMilliseconds(220) };
         tile.CenterPoint = new Vector3(75, 102, 0);
-        tile.Scale = focused ? new Vector3(1.07f, 1.07f, 1) : Vector3.One;
+        tile.Scale = focused ? new Vector3(1.1f, 1.1f, 1) : Vector3.One;
     }
 
     private void OnTileFocus(object source, bool focused)
@@ -194,8 +220,11 @@ public sealed partial class DashboardView : UserControl
         StyleTile(tile, focused);
         var index = Find<ListView>("Games").IndexFromContainer(item);
         if (!focused || index < 0 || index >= _tiles.Count) return;
+        var changed = _focusedGame != _tiles[index];
         _focusedGame = _tiles[index];
         ShowFocusedGame();
+        PlayMove();
+        if (changed) Motion.Enter(Find<StackPanel>("FocusPanel"), 28, 0, 380);
         _preview.Stop();
         _preview.Start();
     }
@@ -254,7 +283,9 @@ public sealed partial class DashboardView : UserControl
 
     private async void OpenGame(string configName)
     {
+        _sounds.Play(Sound.Open);
         _openGame = configName;
+        _entering = true;
         _filter = _sort = 0;
         _rows = [];
         Find<ListView>("Trophies").ItemsSource = null;
@@ -262,6 +293,8 @@ public sealed partial class DashboardView : UserControl
         Find<Grid>("GamePage").Visibility = Visibility.Visible;
         ShowSummary();
         ShowHints();
+        Motion.Enter(Find<ScrollViewer>("SidePanel"), -50, 0, 420);
+        Motion.Enter(Find<Grid>("ListPanel"), 50, 0, 420);
         if (_games.ContainsKey(configName)) ShowGame();
         if (_session is not { } session) return;
         try { await LoadGameAsync(configName, session.Token); UpdateConnection(); }
@@ -270,11 +303,13 @@ public sealed partial class DashboardView : UserControl
 
     private void CloseGame()
     {
+        _sounds.Play(Sound.Back);
         var configName = _openGame;
         _openGame = null;
         Find<Grid>("GamePage").Visibility = Visibility.Collapsed;
         Find<Grid>("Home").Visibility = Visibility.Visible;
         ShowHints();
+        Motion.Enter(Find<Grid>("Home"), 0, 0, 420, scale: 1.03f);
         ShowFocusedGame();
         FocusItem(Find<ListView>("Games"), Math.Max(0, _tiles.FindIndex(game => game.ConfigName == configName)));
     }
@@ -342,6 +377,8 @@ public sealed partial class DashboardView : UserControl
     private void SetFilter(int value)
     {
         _filter = (value + FilterKeys.Length) % FilterKeys.Length;
+        _entering = true;
+        _sounds.Play(Sound.Change);
         ShowGame();
         if (_rows.Count == 0) Focus(FocusState.Programmatic);
     }
@@ -355,41 +392,62 @@ public sealed partial class DashboardView : UserControl
         var title = concealed ? _text["hidden"] : trophy.Name;
         Get<TextBlock>(row, "Title").Text = title;
         Get<TextBlock>(row, "Text").Text = concealed ? _text["hidden-text"] : trophy.Description;
-        Get<ImageBrush>(row, "Icon").ImageSource = concealed ? null : Picture(trophy.ImageUri, 112);
-        Get<FontIcon>(row, "Lock").Visibility = concealed || trophy.ImageUri is null ? Visibility.Visible : Visibility.Collapsed;
+        var imageUri = concealed ? null : trophy.ImageUri;
+        Get<FontIcon>(row, "Unknown").Visibility = imageUri is null ? Visibility.Visible : Visibility.Collapsed;
+        row.Tag = trophy;
+        ShowIcon(Get<ImageBrush>(row, "Icon"), Get<Border>(row, "IconHost"), imageUri, trophy.Unlocked, 112, () => ReferenceEquals(row.Tag, trophy));
+
+        // Earned: full colour, grade-coloured edge and tick. Locked: grey, dark, outlined cup and padlock.
+        var grade = GradeBrush(trophy.Grade);
+        Get<Border>(row, "Edge").Background = trophy.Unlocked ? grade : null;
+        Get<Border>(row, "IconFrame").BorderBrush = trophy.Unlocked ? grade : Brush(0x33FFFFFF);
+        Get<Border>(row, "Mark").Background = trophy.Unlocked ? Brush(EarnedColor) : Brush(0xFF3A4563);
+        var mark = Get<FontIcon>(row, "MarkIcon");
+        mark.Glyph = trophy.Unlocked ? TickGlyph : LockGlyph;
+        mark.Foreground = trophy.Unlocked ? Brush(0xFF06251A) : Brush(0xFFD5DCF0);
         var cup = Get<Windows.UI.Xaml.Shapes.Path>(row, "Cup");
-        cup.Fill = GradeBrush(trophy.Grade);
-        cup.Opacity = trophy.Unlocked ? 1 : 0.45;
+        cup.Fill = trophy.Unlocked ? grade : null;
+        cup.Stroke = trophy.Unlocked ? null : grade;
+        cup.StrokeThickness = 1.5;
+        cup.Opacity = trophy.Unlocked ? 1 : 0.55;
         var side = Get<TextBlock>(row, "Side");
-        side.Text = trophy switch
-        {
-            { Unlocked: true, EarnedTimeMs: { } time } => _text.Date(time, "d MMM yyyy"),
-            { Unlocked: true } => _text["is-earned"],
-            { RarityPercent: { } rarity } => rarity.ToString("0.#", _text.Culture) + "%",
-            _ => "",
-        };
-        side.Visibility = side.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        side.Text = trophy is { Unlocked: true, EarnedTimeMs: { } time } ? _text.Date(time, "d MMM yyyy")
+            : _text[trophy.Unlocked ? "is-earned" : "not-earned"];
+        side.Foreground = trophy.Unlocked ? Brush(EarnedColor) : Brush(0xFF8A95B3);
+        var rarity = Get<TextBlock>(row, "Rarity");
+        rarity.Text = trophy.RarityPercent is { } percent ? percent.ToString("0.#", _text.Culture) + "%" : "";
+        rarity.Visibility = rarity.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         var progress = !trophy.Unlocked && !concealed && Ratio(trophy) > 0;
         Get<Grid>(row, "Progress").Visibility = progress ? Visibility.Visible : Visibility.Collapsed;
         Get<Border>(row, "ProgressBar").Width = 180 * Ratio(trophy);
         Get<TextBlock>(row, "ProgressText").Text = progress ? ProgressText(trophy) : "";
-        Get<TextBlock>(row, "Title").Opacity = Get<TextBlock>(row, "Text").Opacity = trophy.Unlocked ? 1 : 0.72;
+        Get<TextBlock>(row, "Title").Foreground = trophy.Unlocked ? Brush(0xFFFFFFFF) : Brush(0xFFA3ADC8);
+        Get<TextBlock>(row, "Text").Foreground = trophy.Unlocked ? Brush(0xFFC6CEE4) : Brush(0xFF7C87A6);
         Windows.UI.Xaml.Automation.AutomationProperties.SetName(args.ItemContainer,
             $"{title}, {_text[trophy.Grade]}, {_text[trophy.Unlocked ? "is-earned" : "not-earned"]}");
         StyleRow(row, false);
+        // The focused trophy stays in the middle while the list slides.
+        Prepare(args.ItemContainer, new BringIntoViewOptions { VerticalAlignmentRatio = 0.5 });
+        EnterItem(args.ItemContainer, args.ItemIndex, 0, 36);
         args.Handled = true;
     }
 
     private static void StyleRow(FrameworkElement row, bool focused)
     {
         var border = (Border)row;
-        border.Background = new SolidColorBrush(focused ? Color.FromArgb(235, 44, 58, 104) : Color.FromArgb(120, 20, 27, 51));
-        border.BorderBrush = new SolidColorBrush(focused ? Colors.White : Colors.Transparent);
+        var earned = border.Tag is Trophy { Unlocked: true };
+        border.Background = Brush(focused ? 0xF02C3A68 : earned ? 0xB31F2B52 : 0x59090D1C);
+        border.BorderBrush = Brush(focused ? 0xFFFFFFFF : 0x00FFFFFF);
+        if (Motion.Enabled) row.ScaleTransition ??= new Vector3Transition { Duration = TimeSpan.FromMilliseconds(200) };
+        row.CenterPoint = new Vector3(row.ActualSize / 2, 0);
+        row.Scale = focused ? new Vector3(1.012f, 1.03f, 1) : Vector3.One;
     }
 
-    private static void OnRowFocus(object source, bool focused)
+    private void OnRowFocus(object source, bool focused)
     {
-        if (source is ListViewItem { ContentTemplateRoot: FrameworkElement row }) StyleRow(row, focused);
+        if (source is not ListViewItem { ContentTemplateRoot: FrameworkElement row }) return;
+        StyleRow(row, focused);
+        if (focused) PlayMove();
     }
 
     // ---- Trophy details ------------------------------------------------------------------------
@@ -397,18 +455,21 @@ public sealed partial class DashboardView : UserControl
     private void OpenDetail(int index)
     {
         if (index < 0 || index >= _rows.Count) return;
+        _sounds.Play(Sound.Open);
         _detail = index;
         ShowDetail();
         var detail = Find<Grid>("Detail");
         detail.Visibility = Visibility.Visible;
         detail.Opacity = 1;
         detail.UpdateLayout();
+        Motion.Enter(Find<Border>("DetailCard"), 0, 24, 360, scale: 0.94f);
         Find<ContentControl>("DetailFocus").Focus(FocusState.Programmatic);
     }
 
     private void CloseDetail()
     {
         if (_detail < 0) return;
+        _sounds.Play(Sound.Back);
         var index = _detail;
         _detail = -1;
         var detail = Find<Grid>("Detail");
@@ -423,6 +484,7 @@ public sealed partial class DashboardView : UserControl
     {
         if (_detail < 0 || !IsConcealed(_rows[_detail])) return;
         _revealed.Add(_openGame + "\n" + _rows[_detail].Id);
+        _sounds.Play(Sound.Open);
         ShowDetail();
     }
 
@@ -434,8 +496,16 @@ public sealed partial class DashboardView : UserControl
         Find<TextBlock>("DetailPosition").Text = _text.Format("of", _detail + 1, _rows.Count);
         Find<TextBlock>("DetailTitle").Text = concealed ? _text["hidden"] : trophy.Name;
         Find<TextBlock>("DetailText").Text = concealed ? _text["hidden-text"] : trophy.Description;
-        Find<ImageBrush>("DetailIcon").ImageSource = concealed ? null : Picture(trophy.ImageUri, 304);
-        Find<FontIcon>("DetailLock").Visibility = concealed || trophy.ImageUri is null ? Visibility.Visible : Visibility.Collapsed;
+        var imageUri = concealed ? null : trophy.ImageUri;
+        Find<FontIcon>("DetailUnknown").Visibility = imageUri is null ? Visibility.Visible : Visibility.Collapsed;
+        ShowIcon(Find<ImageBrush>("DetailIcon"), Find<Border>("DetailIconHost"), imageUri, trophy.Unlocked, 304,
+            () => _rows.ElementAtOrDefault(_detail) == trophy);
+        Find<Border>("DetailFrame").BorderBrush = trophy.Unlocked ? GradeBrush(trophy.Grade) : Brush(0x40FFFFFF);
+        Find<Border>("DetailState").Background = trophy.Unlocked ? Brush(EarnedColor) : Brush(0xFF2A3350);
+        Find<FontIcon>("DetailStateIcon").Glyph = trophy.Unlocked ? TickGlyph : LockGlyph;
+        Find<TextBlock>("DetailStateText").Text = _text[trophy.Unlocked ? "is-earned" : "not-earned"];
+        Find<FontIcon>("DetailStateIcon").Foreground = Find<TextBlock>("DetailStateText").Foreground =
+            trophy.Unlocked ? Brush(0xFF06251A) : Brush(0xFFC6CEE4);
 
         var facts = Find<Grid>("DetailFacts");
         facts.Children.Clear();
@@ -444,11 +514,10 @@ public sealed partial class DashboardView : UserControl
         AddFact(facts, _text["rarity"], trophy.RarityPercent is { } rarity
             ? $"{rarity.ToString("0.#", _text.Culture)}% · {_text.Rarity(rarity)}" : _text["unknown"]);
         if (trophy is { Unlocked: true, EarnedTimeMs: { } time }) AddFact(facts, _text["date"], _text.Date(time, "d MMM yyyy, HH:mm"));
-        else AddFact(facts, _text["state"], _text[trophy.Unlocked ? "is-earned" : "not-earned"]);
 
         var progress = !trophy.Unlocked && !concealed && trophy.MaxProgress > 1;
         Find<StackPanel>("DetailProgress").Visibility = progress ? Visibility.Visible : Visibility.Collapsed;
-        Find<Border>("DetailBar").Width = Math.Max(0, Math.Min(612, ActualWidth - 126)) * Ratio(trophy);
+        Find<Border>("DetailBar").Width = Math.Max(0, Math.Min(612, _root.Width - 126)) * Ratio(trophy);
         Find<TextBlock>("DetailProgressText").Text = progress ? ProgressText(trophy) : "";
         ShowHints();
     }
@@ -480,6 +549,9 @@ public sealed partial class DashboardView : UserControl
     // Bumpers are left alone: Game Bar uses them to move between widgets.
     private bool HandleKey(VirtualKey key)
     {
+        _moved = IsDirection(key) || key is VirtualKey.Left or VirtualKey.Right or VirtualKey.GamepadDPadLeft or VirtualKey.GamepadDPadRight
+            or VirtualKey.GamepadLeftThumbstickLeft or VirtualKey.GamepadLeftThumbstickRight;
+        if (key is VirtualKey.GamepadRightThumbstickButton or VirtualKey.F11) { _sounds.Play(Sound.Open); FullScreenRequested?.Invoke(); return true; }
         if (_detail >= 0)
         {
             switch (key)
@@ -491,13 +563,26 @@ public sealed partial class DashboardView : UserControl
                 default: return IsDirection(key);
             }
         }
-        if (_openGame is null) return false;
+        if (_openGame is null)
+        {
+            if (_fullScreen && key is (VirtualKey.GamepadB or VirtualKey.GoBack or VirtualKey.Escape)) { FullScreenRequested?.Invoke(); return true; }
+            if (key is not (VirtualKey.GamepadY or VirtualKey.M)) return false;
+            _sounds.Toggle();
+            _sounds.Play(Sound.Change);
+            ShowHints();
+            return true;
+        }
         switch (key)
         {
             case VirtualKey.GamepadB or VirtualKey.Escape or VirtualKey.Back or VirtualKey.GoBack: CloseGame(); return true;
             case VirtualKey.GamepadX or VirtualKey.F or VirtualKey.GamepadRightTrigger: SetFilter(_filter + 1); return true;
             case VirtualKey.GamepadLeftTrigger: SetFilter(_filter - 1); return true;
-            case VirtualKey.GamepadY or VirtualKey.O: _sort = (_sort + 1) % SortKeys.Length; ShowGame(); return true;
+            case VirtualKey.GamepadY or VirtualKey.O:
+                _sort = (_sort + 1) % SortKeys.Length;
+                _entering = true;
+                _sounds.Play(Sound.Change);
+                ShowGame();
+                return true;
             default: return false;
         }
     }
@@ -510,7 +595,9 @@ public sealed partial class DashboardView : UserControl
         var next = _detail + offset;
         if (next < 0 || next >= _rows.Count) return;
         _detail = next;
+        _sounds.Play(Sound.Move);
         ShowDetail();
+        Motion.Enter(Find<Border>("DetailCard"), offset * 70, 0, 300);
     }
 
     // ---- Shared pieces -------------------------------------------------------------------------
@@ -524,18 +611,24 @@ public sealed partial class DashboardView : UserControl
 
     private void ShowHints()
     {
-        Hints(Find<StackPanel>("Hints"), _openGame is null ? [("A", "open")] : [("A", "open"), ("X", "filter"), ("Y", "order"), ("B", "back")]);
+        (string, string, VirtualKey?) back = ("B", "back", VirtualKey.GamepadB), browse = ("◄ ►", "browse", null);
+        (string, string, VirtualKey?) screen = ("R3", _fullScreen ? "close" : "full-screen", VirtualKey.GamepadRightThumbstickButton);
+        Hints(Find<StackPanel>("Hints"), _openGame is null
+            ? [("A", "open", null), ("Y", _sounds.Enabled ? "sound-on" : "sound-off", VirtualKey.GamepadY), screen]
+            : [("A", "open", null), ("X", "filter", VirtualKey.GamepadX), ("Y", "order", VirtualKey.GamepadY), screen, back]);
         Find<StackPanel>("Hints").Visibility = _detail >= 0 ? Visibility.Collapsed : Visibility.Visible;
         var reveal = _detail >= 0 && _detail < _rows.Count && IsConcealed(_rows[_detail]);
-        Hints(Find<StackPanel>("DetailHints"), reveal ? [("A", "reveal"), ("◄ ►", "browse"), ("B", "back")] : [("◄ ►", "browse"), ("B", "back")]);
+        Hints(Find<StackPanel>("DetailHints"), reveal ? [("A", "reveal", VirtualKey.GamepadA), browse, back] : [browse, back]);
     }
 
-    private void Hints(StackPanel panel, (string Button, string Text)[] hints)
+    private void Hints(StackPanel panel, (string Button, string Text, VirtualKey? Key)[] hints)
     {
         panel.Children.Clear();
-        foreach (var (button, text) in hints)
+        foreach (var (button, text, key) in hints)
         {
-            var hint = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            var hint = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Background = Brush(0x00FFFFFF) };
+            // With a mouse the hints are the buttons.
+            if (key is { } value) hint.Tapped += (_, _) => HandleKey(value);
             hint.Children.Add(new Border
             {
                 MinWidth = 24, Height = 24, CornerRadius = new CornerRadius(12), Padding = new Thickness(7, 0, 7, 0),
@@ -551,8 +644,12 @@ public sealed partial class DashboardView : UserControl
         }
     }
 
-    private void Arrange(double width)
+    private void Arrange(Size size)
     {
+        var scale = Math.Max(1, Math.Min(size.Width / 1280, size.Height / 720));
+        var width = _root.Width = size.Width / scale;
+        var height = _root.Height = size.Height / scale;
+        if (Math.Abs(scale - _scale) > 0.05) { _scale = scale; _rescale.Stop(); _rescale.Start(); } // Sharper images.
         var narrow = width < 780;
         Find<ScrollViewer>("SidePanel").Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
         Find<ColumnDefinition>("SideColumn").Width = new GridLength(narrow ? 0 : 230);
@@ -562,7 +659,7 @@ public sealed partial class DashboardView : UserControl
         Find<TextBlock>("HomeTotals").Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
         var hero = Find<Image>("Hero");
         hero.Width = width;
-        hero.Height = Math.Max(ActualHeight, width * 9 / 16);
+        hero.Height = Math.Max(height, width * 9 / 16);
     }
 
     private void ShowHero(string? uri)
@@ -573,13 +670,14 @@ public sealed partial class DashboardView : UserControl
         hero.Opacity = 0;
         if (uri is null) return;
         var picture = Picture(uri, 1600)!;
-        picture.ImageOpened += (_, _) => { if (_heroUri == uri) hero.Opacity = 0.75; };
+        picture.ImageOpened += (_, _) => { if (_heroUri != uri) return; hero.Opacity = 0.75; Motion.Enter(Find<Grid>("HeroHost"), 0, 0, 1400, scale: 1.06f); };
         hero.Source = picture;
     }
 
     // Items are plain indexes: the rows are filled in ContainerContentChanging, which keeps lists virtualized.
     private void Fill(ListView list, int count, int index, bool focus)
     {
+        if (count > 0 && _entering) { _entering = false; _enterUntil = DateTime.UtcNow.AddMilliseconds(250); }
         list.ItemsSource = Enumerable.Range(0, count).Select(value => value.ToString()).ToList();
         if (count > 0 && focus) FocusItem(list, index);
         else if (count > 0) list.ScrollIntoView(list.Items[index]);
@@ -605,8 +703,48 @@ public sealed partial class DashboardView : UserControl
     private string ProgressText(Trophy trophy) =>
         $"{(trophy.Progress ?? 0).ToString("0.##", _text.Culture)} / {trophy.MaxProgress!.Value.ToString("0.##", _text.Culture)}  ·  {Ratio(trophy):P0}";
 
-    private static BitmapImage? Picture(string? uri, int width) =>
-        uri is null ? null : new BitmapImage { DecodePixelType = DecodePixelType.Logical, DecodePixelWidth = width, UriSource = new Uri(uri) };
+    // Every container asks its list to bring it into view: choose where it stops, and slide there.
+    private static void Prepare(Control container, BringIntoViewOptions options)
+    {
+        if (container.Tag is not null) return;
+        container.Tag = true;
+        options.AnimationDesired = Motion.Enabled;
+        container.BringIntoViewRequested += (_, request) =>
+        {
+            // Our own request has an alignment; the one made by the focus change does not.
+            if (!double.IsNaN(request.VerticalAlignmentRatio) || !double.IsNaN(request.HorizontalAlignmentRatio)) return;
+            request.Handled = true;
+            container.StartBringIntoView(options);
+        };
+    }
+
+    // Items of a page that was just opened come in one after the other.
+    private void EnterItem(UIElement container, int index, float x, float y)
+    {
+        if (DateTime.UtcNow < _enterUntil) Motion.Enter(container, x, y, 380, Math.Min(index, 12) * 28);
+    }
+
+    // Only moves made by the user are heard, not the focus restored after a refresh.
+    private void PlayMove()
+    {
+        if (_moved) _sounds.Play(Sound.Move);
+        _moved = false;
+    }
+
+    private async void ShowIcon(ImageBrush brush, UIElement host, string? uri, bool earned, int width, Func<bool> current)
+    {
+        brush.ImageSource = earned ? Picture(uri, width) : null;
+        host.Opacity = earned ? 1 : 0.5;
+        if (earned || uri is null) return;
+        ImageSource? grey = await GreyImages.GetAsync(uri, (int)(width * _scale));
+        if (current()) brush.ImageSource = grey ?? Picture(uri, width);
+    }
+
+    private BitmapImage? Picture(string? uri, int width) => uri is null ? null
+        : new BitmapImage { DecodePixelType = DecodePixelType.Logical, DecodePixelWidth = (int)(width * _scale), UriSource = new Uri(uri) };
+
+    private static SolidColorBrush Brush(uint argb) =>
+        new(Color.FromArgb((byte)(argb >> 24), (byte)(argb >> 16), (byte)(argb >> 8), (byte)argb));
 
     private static SolidColorBrush GradeBrush(string grade) => new(GradeColors.GetValueOrDefault(grade, GradeColors["bronze"]));
 

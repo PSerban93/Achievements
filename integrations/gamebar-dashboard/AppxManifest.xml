@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10" xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10" xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3" IgnorableNamespaces="uap uap3">
-  <Identity Name="Achievements.GameBarDashboard" Publisher="CN=Achievements Dashboard" Version="1.0.0.0" ProcessorArchitecture="x64" />
+  <Identity Name="Achievements.GameBarDashboard" Publisher="CN=Achievements Dashboard" Version="1.1.0.0" ProcessorArchitecture="x64" />
   <Properties>
     <DisplayName>Achievements Dashboard</DisplayName>
     <PublisherDisplayName>Achievements</PublisherDisplayName>
@@ -47,7 +47,21 @@
         </uap3:Extension>
       </Extensions>
     </Application>
+    <Application Id="FullScreen" Executable="AchievementsDashboard.exe" EntryPoint="AchievementsDashboard.App">
+      <uap:VisualElements DisplayName="Achievements Dashboard" Description="Trophies and achievements in full screen" BackgroundColor="#0B1020" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png">
+        <uap:SplashScreen Image="Assets\SplashScreen.png" BackgroundColor="#0B1020" />
+      </uap:VisualElements>
+      <Extensions>
+        <uap:Extension Category="windows.protocol">
+          <uap:Protocol Name="achievements-dashboard"><uap:DisplayName>Achievements Dashboard</uap:DisplayName></uap:Protocol>
+        </uap:Extension>
+      </Extensions>
+    </Application>
   </Applications>
+  <Capabilities>
+    <!-- Windows treats a widget as a background app: this lets its sounds play. -->
+    <uap3:Capability Name="backgroundMediaPlayback" />
+  </Capabilities>
   <Extensions>
     <Extension Category="windows.activatableClass.proxyStub">
       <ProxyStub ClassId="00000355-0000-0000-C000-000000000046">
